@@ -1,0 +1,16 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    # Electron majors are bumped deliberately (each one is a Chromium/Node jump
+    # that needs a manual smoke test); Dependabot may still bump minors/patches.
+    ignore:
+      - dependency-name: electron
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

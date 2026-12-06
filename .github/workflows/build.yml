@@ -1,0 +1,181 @@
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag to attach installers to (empty = build only)'
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+
+# Third-party actions are pinned to commit SHAs (not floating tags) so a
+# compromised action release can't run arbitrary code in jobs that hold
+# signing credentials. Update the pins deliberately, verifying the SHA.
+
+permissions:
+  contents: read
+
+jobs:
+  # Windows and Linux builds are unsigned — no credentials in these jobs.
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: --win
+          - os: ubuntu-latest
+            args: --linux
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # attach installers to the GitHub Release
+    steps:
+      # A manual dispatch runs from a branch (the release-signing environment
+      # only admits main or v* tags as the run's ref), but the installers it
+      # attaches must be built from the release tag's source, not from
+      # whatever the branch has moved on to since.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # electron-builder names the installers and latest*.yml after
+      # package.json, so a tag that disagrees with it would attach one
+      # version's files to another version's release.
+      - name: Check the release tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "::error::Release tag $RELEASE_TAG does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - run: npm test
+
+      - run: npx electron-builder ${{ matrix.args }} --publish never
+
+      # Best-effort: artifact storage is quota-limited on private repos, and a
+      # full quota must not block attaching installers to the release below.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        continue-on-error: true
+        with:
+          name: ${{ github.event.repository.name }}-${{ matrix.os }}
+          path: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+
+      # On version tags (v1.0.0, v1.1.0, ...) — or a manual dispatch naming a
+      # release tag — attach the installers to a GitHub Release so users can
+      # download them from the Releases page.
+      #
+      # The release stays a DRAFT until published by hand: the in-app updater
+      # reads the latest published release, so publishing before every job has
+      # attached its assets (macOS notarization finishes last) 404s "Download &
+      # Install" on the not-yet-attached latest*.yml. Publish once the run is
+      # green: `gh release edit vX --draft=false`. Manual dispatches exist to
+      # finish a draft after a failed job, so they force draft too — an empty
+      # `draft` input does NOT preserve state (softprops treats it as false and
+      # published v0.9.12 from the Linux job, seven minutes before latest-mac.yml).
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ inputs.release_tag || '' }}
+          draft: 'true'
+          files: |
+            dist/*.zip
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+            dist/latest*.yml
+            dist/*.blockmap
+
+  # macOS signing runs in its own job bound to the release-signing
+  # environment: the Developer ID secrets live there (not repo-wide), and the
+  # environment only admits runs from main or v* tags.
+  build-mac:
+    # Pinned: macos-latest moved to a macOS 26 image (20260907) on which
+    # electron-builder's temporary signing keychain fails to unlock
+    # ("SecKeychainUnlock: The user name or passphrase you entered is not
+    # correct", v0.9.12 run 34929249099). macos-15 is arm64 too and still
+    # cross-packages the x64 build.
+    runs-on: macos-15
+    environment: release-signing
+    permissions:
+      contents: write # attach installers to the GitHub Release
+    steps:
+      # A manual dispatch runs from a branch (the release-signing environment
+      # only admits main or v* tags as the run's ref), but the installers it
+      # attaches must be built from the release tag's source, not from
+      # whatever the branch has moved on to since.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      # electron-builder names the installers and latest*.yml after
+      # package.json, so a tag that disagrees with it would attach one
+      # version's files to another version's release.
+      - name: Check the release tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "::error::Release tag $RELEASE_TAG does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - run: npm test
+
+      - name: Build (signed + notarized)
+        run: npx electron-builder --mac --arm64 --x64 --publish never
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        continue-on-error: true
+        with:
+          name: ${{ github.event.repository.name }}-macos
+          path: |
+            dist/*.dmg
+            dist/*.zip
+
+      # Draft semantics: see the matching step in the build job above.
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ inputs.release_tag || '' }}
+          draft: 'true'
+          files: |
+            dist/*.dmg
+            dist/*.zip
+            dist/latest*.yml
+            dist/*.blockmap
