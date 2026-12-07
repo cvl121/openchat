@@ -1,0 +1,69 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PROVIDERS,
+  chatProviderIds,
+  imageProviderIds,
+  NOVELAI_SIZES,
+  NOVELAI_SAMPLERS,
+  NOVELAI_STEPS,
+  NOVELAI_SCALE,
+  NOVELAI_DEFAULTS,
+} from '../src/shared/providers.js';
+
+const ids = Object.keys(PROVIDERS);
+
+test('registry is non-empty and ids are simple slugs', () => {
+  assert.ok(ids.length > 0);
+  for (const id of ids) assert.match(id, /^[a-z0-9]+$/, id);
+});
+
+test('every provider has a label, an https baseURL, and a defaultModel', () => {
+  for (const id of ids) {
+    const p = PROVIDERS[id];
+    assert.ok(typeof p.label === 'string' && p.label.trim(), `${id}: label`);
+    assert.match(p.baseURL, /^https:\/\/[^/]+/, `${id}: baseURL`);
+    assert.ok(!p.baseURL.endsWith('/'), `${id}: baseURL must not end in a slash (llm.js appends paths)`);
+    assert.ok(typeof p.defaultModel === 'string' && p.defaultModel.trim(), `${id}: defaultModel`);
+  }
+});
+
+test('providers that require a key link to where to get one', () => {
+  for (const id of ids) {
+    const p = PROVIDERS[id];
+    if (!p.requiresKey) continue;
+    assert.match(p.keyURL ?? '', /^https:\/\//, `${id}: keyURL`);
+  }
+});
+
+test('imageOnly implies imageGen, and the id helpers partition accordingly', () => {
+  for (const id of ids) {
+    const p = PROVIDERS[id];
+    if (p.imageOnly) assert.equal(p.imageGen, true, `${id}: imageOnly without imageGen`);
+  }
+  const chat = chatProviderIds();
+  const image = imageProviderIds();
+  assert.ok(chat.length > 0);
+  assert.ok(image.length > 0);
+  for (const id of chat) assert.ok(!PROVIDERS[id].imageOnly, `${id} is image-only but listed for chat`);
+  for (const id of image) assert.equal(PROVIDERS[id].imageGen, true, `${id} listed for images without imageGen`);
+  for (const id of ids) {
+    assert.ok(chat.includes(id) || image.includes(id), `${id} is reachable from neither picker`);
+  }
+});
+
+test('NovelAI defaults reference real sizes and samplers and sit within range', () => {
+  assert.ok(NOVELAI_DEFAULTS.size in NOVELAI_SIZES, NOVELAI_DEFAULTS.size);
+  assert.ok(NOVELAI_DEFAULTS.sampler in NOVELAI_SAMPLERS, NOVELAI_DEFAULTS.sampler);
+  assert.ok(NOVELAI_DEFAULTS.steps >= NOVELAI_STEPS.min && NOVELAI_DEFAULTS.steps <= NOVELAI_STEPS.max);
+  assert.ok(NOVELAI_DEFAULTS.scale >= NOVELAI_SCALE.min && NOVELAI_DEFAULTS.scale <= NOVELAI_SCALE.max);
+  assert.equal(typeof NOVELAI_DEFAULTS.ucPreset, 'boolean');
+  assert.equal(typeof NOVELAI_DEFAULTS.negativePrompt, 'string');
+});
+
+test('NovelAI sizes are multiples of 64 (API requirement)', () => {
+  for (const [id, { width, height }] of Object.entries(NOVELAI_SIZES)) {
+    assert.equal(width % 64, 0, `${id} width`);
+    assert.equal(height % 64, 0, `${id} height`);
+  }
+});
