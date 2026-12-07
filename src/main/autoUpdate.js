@@ -8,15 +8,23 @@
 // the updater can't replace (the Linux .deb) — the UI falls back to linking
 // the release page.
 import { app } from 'electron';
-import electronUpdater from 'electron-updater';
 import { t } from '../shared/i18n.js';
 import { flushChatWrites, QUIT_FLUSH_MS } from './storage.js';
 
-const { autoUpdater } = electronUpdater;
-autoUpdater.autoDownload = false;
-// If the user downloads but dismisses the restart prompt, still apply the
-// update on their next normal quit instead of silently dropping it.
-autoUpdater.autoInstallOnAppQuit = true;
+// electron-updater pulls in well over a hundred modules. It is loaded when the
+// user first asks for an update, not on every launch before the window opens.
+let updaterLoading = null;
+function updater() {
+  updaterLoading ??= import('electron-updater').then((mod) => {
+    const { autoUpdater } = mod.default ?? mod;
+    autoUpdater.autoDownload = false;
+    // If the user downloads but dismisses the restart prompt, still apply the
+    // update on their next normal quit instead of silently dropping it.
+    autoUpdater.autoInstallOnAppQuit = true;
+    return autoUpdater;
+  });
+  return updaterLoading;
+}
 
 export function isSupported() {
   if (!app.isPackaged) return false;
@@ -32,6 +40,7 @@ export function isSupported() {
  * receives whole percentages as bytes arrive.
  */
 export async function downloadUpdate(onProgress) {
+  const autoUpdater = await updater();
   const listener = (p) => onProgress?.(Math.round(p.percent));
   autoUpdater.on('download-progress', listener);
   try {
@@ -50,5 +59,5 @@ export async function installUpdate() {
   // quitAndInstall tears the process down; let queued chat writes land
   // first (bounded, so a stuck write can't block the update)
   await flushChatWrites(QUIT_FLUSH_MS);
-  autoUpdater.quitAndInstall();
+  (await updater()).quitAndInstall();
 }

@@ -3,6 +3,7 @@
 
 import { el, clear, uuid, nowISO, formatTime, toast, modal, confirmDialog, escapeHtml, formatUSD, formatModelPricing, estimateTokens, uiZoom, IS_MAC } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
+import { stableBoundary } from '../streamSplit.js';
 import { buildMessages, summaryAfterRemoval } from '../promptBuilder.js';
 import {
   state,
@@ -31,8 +32,10 @@ import {
   knownModelContext,
   rememberModelPricing,
   knownModelPricing,
+  fetchModels,
 } from '../state.js';
-import { avatar, streamingDots, iconBtn } from '../components.js';
+import { streamingDots, iconBtn } from '../components.js';
+import { icon } from '../icons.js';
 import { imageFollowupAction, decorateModelError, imageHintMessage } from '../imageFlow.js';
 import { t, currentLocale } from '../../../shared/i18n.js';
 import { foldText, truncateChars } from '../../../shared/text.js';
@@ -60,6 +63,9 @@ let followingBottom = true;
 const RENDER_WINDOW = 150;
 const RENDER_BATCH = 150;
 let renderWindowStart = Infinity; // first rendered index; shrinks as the user scrolls up
+// Bumped by every render, user wheel and search jump: the frames-long loops
+// that hold a restored scroll position stop as soon as it changes
+let settleSeq = 0;
 let renderWindowConv = null; // window resets when the conversation changes
 let messagesResizeObserver = null; // re-anchors on message growth while following
 // Stop reasons that mean "truncated by the max-tokens limit" per provider
@@ -167,14 +173,8 @@ function inlineEditOpen() {
 }
 /** Update the toolbar title without a rebuild (used while an edit is open). */
 function updateChatTitleInPlace(title) {
-  const titleEl = document.querySelector('#chat-root .chat-title');
-  if (!titleEl) return;
-  for (const node of titleEl.childNodes) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      node.textContent = title;
-      return;
-    }
-  }
+  const titleEl = document.querySelector('#chat-root .chat-title-text');
+  if (titleEl) titleEl.textContent = title;
 }
 let pendingAttachments = []; // uploads staged in the input bar, sent with the next message
 // Prompt-ready upload contents, LRU-capped: image entries are base64 data
@@ -211,12 +211,12 @@ function cacheFor(msg) {
 // real height, scrollHeight jumped, and the thumb fought scroll anchoring.
 // Estimating from the text length lands close enough that the correction is
 // a few pixels, and measured heights are remembered across re-renders.
-const MSG_CHROME_PX = 60; // header + bubble padding + gap
+const MSG_CHROME_PX = 34; // action row + gap
 let heightModel = { charsPerLine: 100, linePx: 21.7 };
 function updateHeightModel(main) {
   const fontPx = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-font-size')) || 14;
-  // .msg is capped at 880px; minus avatar, gap, bubble padding and #messages padding
-  const width = Math.min(880, (main?.clientWidth || 880) - 36) - 34 - 10 - 26;
+  // .msg is capped at 760px, inside the #messages padding
+  const width = Math.min(760, (main?.clientWidth || 760) - 40);
   heightModel = { charsPerLine: Math.max(20, width / (fontPx * 0.46)), linePx: fontPx * 1.55 };
 }
 function estimateHeight(msg) {
@@ -249,7 +249,7 @@ function thinkingHTML(msg) {
   const label = t('chat.thinking', { tokens: estimateTokens(text).toLocaleString() });
   return (
     `<details class="thinking-block"${open ? ' open' : ''}>` +
-    `<summary>💭 ${escapeHtml(label)}</summary>` +
+    `<summary>${escapeHtml(label)}</summary>` +
     `<div class="thinking-text">${escapeHtml(text)}</div></details>`
   );
 }
@@ -263,26 +263,73 @@ function thinkingHTML(msg) {
  * body after the block is replaced per frame.
  */
 function repaintStreaming(msg) {
-  const block = streamingMsgEl.querySelector(':scope > .thinking-block');
+  const host = streamingMsgEl;
+  let block = host.querySelector(':scope > .thinking-block');
   const text = reasoningText.get(msg);
-  if (!block || !text || state.settings.showThinking === false) {
-    // First paint, no thinking, or thinking hidden: plain full render
-    streamingMsgEl.innerHTML = renderedMarkdown(msg);
+  if (!text || state.settings.showThinking === false) {
+    // No thinking, or thinking hidden
+    block?.remove();
+    paintStreamBody(host, msg);
+    return;
+  }
+  if (!block) {
+    // First paint with thinking: build the block; the body follows it
+    host.innerHTML = thinkingHTML(msg);
+    paintStreamBody(host, msg);
     return;
   }
   // Auto-open while thinking with no reply yet, auto-close once the reply
   // starts; a manual toggle wins for the rest of the stream.
   if (!thinkingToggled.has(msg)) block.open = !msg.mes;
-  block.querySelector('summary').textContent =
-    `💭 ${t('chat.thinking', { tokens: estimateTokens(text).toLocaleString() })}`;
+  block.querySelector('summary').textContent = t('chat.thinking', { tokens: estimateTokens(text).toLocaleString() });
   const textEl = block.querySelector('.thinking-text');
   // Follow the newest text unless the user scrolled up (the message list's
   // contract); a closed block skips this and the reopen handler catches up.
   const follow = textEl.scrollTop + textEl.clientHeight >= textEl.scrollHeight - 4;
   textEl.textContent = text;
   if (block.open && follow) textEl.scrollTop = textEl.scrollHeight;
-  while (block.nextSibling) block.nextSibling.remove();
-  block.insertAdjacentHTML('afterend', renderedBody(msg));
+  paintStreamBody(host, msg);
+}
+
+// How far each streaming message's body is already rendered for good:
+// msg -> { marker, stable, length }. Everything before the marker node is
+// finished HTML; only what follows it is replaced as text arrives.
+const streamPaint = new WeakMap();
+
+function htmlNodes(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  return template.content;
+}
+
+/**
+ * Paint the markdown body of a streaming message into `host`, after its
+ * thinking block if it has one. Re-parsing the whole reply on every frame
+ * costs more with each kilobyte and replaces nodes the user may be selecting
+ * or clicking; instead the text up to the last blank line outside a code
+ * fence is rendered once (see streamSplit.js) and only the unfinished tail is
+ * redone. The full render after the stream ends is the reference result.
+ */
+function paintStreamBody(host, msg) {
+  const mes = msg.mes ?? '';
+  let paint = streamPaint.get(msg);
+  // Start over on a fresh element (a rebuild of the view), and when the text
+  // is not the one painted so far with more added (a regenerate cleared it)
+  if (!paint || paint.marker.parentNode !== host || mes.length < paint.length) {
+    const block = host.querySelector(':scope > .thinking-block');
+    while (host.lastChild && host.lastChild !== block) host.lastChild.remove();
+    paint = { marker: document.createComment('tail'), stable: 0, length: 0 };
+    host.append(paint.marker);
+    streamPaint.set(msg, paint);
+  }
+  const cut = stableBoundary(mes, paint.stable);
+  if (cut > paint.stable) {
+    paint.marker.before(htmlNodes(renderMarkdown(mes.slice(paint.stable, cut))));
+    paint.stable = cut;
+  }
+  paint.length = mes.length;
+  while (paint.marker.nextSibling) paint.marker.nextSibling.remove();
+  paint.marker.after(htmlNodes(renderMarkdown(mes.slice(cut))));
 }
 
 function renderedBody(msg) {
@@ -901,6 +948,9 @@ async function selectCharacter(character) {
   const charName = character.card.data.name;
   const chats = await window.tavern.chats.list(charName);
   if (token !== selectionSeq) return; // a newer selection took over meanwhile
+  // The list is in hand: show it now, not after the newest chat has loaded
+  state.conversations = chats;
+  cb.renderSidebar?.();
   if (chats.length) {
     await loadChat(chats[0].file, token, character); // reuses a live run's chat, clears unread
   } else {
@@ -991,6 +1041,17 @@ export async function renameConversation(file, title) {
 export async function newChat({ render = true, token = ++selectionSeq, character = state.selectedCharacter } = {}) {
   if (!character) return;
   const data = character.card.data;
+  // New Chat from another view (Settings) comes back to the chat
+  if (render) state.view = 'chat';
+  // The conversation on screen is still empty: it IS the new chat. Creating
+  // another file each time piles up blank "New conversation" rows.
+  const open = state.currentChat;
+  if (render && open && !open.messages.length && characterOf(open) === character && !isDeleted(data.name, open.file) && !runForChat(open)) {
+    renderChat({ scrollBottom: true });
+    cb.renderSidebar?.();
+    document.getElementById('chat-input')?.focus();
+    return;
+  }
   const created = adoptChat(await window.tavern.chats.create(data.name, userName(character)), character);
   if (token !== selectionSeq) return; // user switched elsewhere while the file was created
   state.currentChat = created;
@@ -1111,12 +1172,12 @@ export function renderChat({ scrollBottom = false } = {}) {
       el(
         'div',
         { class: 'chat-title' },
-        avatar(null, data.name, 28),
-        chatTitle,
+        el('span', { class: 'chat-title-text' }, chatTitle),
         el(
           'span',
           { class: 'chat-meta' },
-          t('chat.meta', { count: allMessages.length, tokens: tokenEstimate.toLocaleString() }),
+          // An empty conversation has nothing to count yet
+          allMessages.length ? t('chat.meta', { count: allMessages.length, tokens: tokenEstimate.toLocaleString() }) : null,
           compressedCount > 0
             ? el(
                 'span',
@@ -1148,18 +1209,20 @@ export function renderChat({ scrollBottom = false } = {}) {
           'aria-label': t('chat.switchModel'),
           onclick: () => openModelSwitcher(),
         },
-        config.model || t('chat.chooseModel')
+        el('span', { class: 'model-chip-label' }, config.model || t('chat.chooseModel')),
+        icon('chevronDown', 12)
       ),
       iconBtn({
         class: `btn-icon${state.currentChat?.metadata?.authorsNote?.text ? ' active' : ''}`,
         title: t('chat.instructionsTitle'),
         'aria-label': t('chat.instructionsAria'),
         onclick: () => openAuthorsNote(), label: t('label.note'),
-      }, '📝'),
-      iconBtn({ class: 'btn-icon', title: t('chat.searchTitle', { mod: MOD }), 'aria-label': t('chat.search'), label: t('label.search'), onclick: () => openSearch() }, '🔍'),
-      iconBtn({ class: 'btn-icon', title: t('chat.historyTitle', { mod: MOD }), 'aria-label': t('chat.history'), label: t('label.history'), onclick: () => openHistory() }, '🕘'),
-      iconBtn({ class: 'btn-icon', title: t('chat.exportThisChat'), 'aria-label': t('chat.exportThisChat'), label: t('label.export'), onclick: () => exportCurrentChat() }, '⬆'),
-      iconBtn({ class: 'btn-icon', title: t('chat.newChatTitle', { mod: MOD }), 'aria-label': t('chat.newChat'), label: t('label.new'), onclick: () => newChat() }, '＋')
+      }, icon('note')),
+      iconBtn({ class: 'btn-icon', title: t('chat.searchTitle', { mod: MOD }), 'aria-label': t('chat.search'), label: t('label.search'), onclick: () => openSearch() }, icon('search')),
+      iconBtn({ class: 'btn-icon', title: t('chat.historyTitle', { mod: MOD }), 'aria-label': t('chat.history'), label: t('label.history'), onclick: () => openHistory() }, icon('history')),
+      iconBtn({ class: 'btn-icon', title: t('chat.exportThisChat'), 'aria-label': t('chat.exportThisChat'), label: t('label.export'), onclick: () => exportCurrentChat() }, icon('export')),
+      // The sidebar has its own New Chat; this one shows while the sidebar is hidden
+      iconBtn({ class: 'btn-icon toolbar-new', title: t('chat.newChatTitle', { mod: MOD }), 'aria-label': t('chat.newChat'), label: t('label.new'), onclick: () => newChat() }, icon('plus'))
     )
   );
 
@@ -1187,7 +1250,10 @@ export function renderChat({ scrollBottom = false } = {}) {
   // uses the full array; only DOM construction is windowed. The window floor
   // persists per conversation so re-renders keep whatever the user expanded.
   const conv = draftKey;
-  if (conv !== renderWindowConv) {
+  // Back at the newest message, the window shrinks to the newest batch again:
+  // without this, one trip to the top of a long chat (or a search hit there)
+  // made every later rebuild construct the whole conversation.
+  if (conv !== renderWindowConv || followingBottom) {
     renderWindowConv = conv;
     renderWindowStart = Infinity;
   }
@@ -1229,7 +1295,7 @@ export function renderChat({ scrollBottom = false } = {}) {
   const scrollBtn = el(
     'button',
     { id: 'scroll-bottom-btn', title: t('chat.jumpToLatest'), 'aria-label': t('chat.jumpToLatest'), onclick: () => scrollToBottom(true) },
-    '↓'
+    icon('arrowDown')
   );
   root.append(scrollBtn);
   // Intent tracking, not proximity: our own scrolls only ever move DOWN to
@@ -1242,12 +1308,16 @@ export function renderChat({ scrollBottom = false } = {}) {
   let expandUp = null; // assigned below, after the resize observer exists
   messagesEl.addEventListener('wheel', (e) => {
     if (e.deltaY < 0) followingBottom = false;
+    settleSeq++; // the user is scrolling: stop holding the restored position
   }, { passive: true });
   messagesEl.addEventListener('scroll', () => {
     const distance = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight;
     scrollBtn.classList.toggle('visible', distance > 300);
-    if (messagesEl.scrollTop < lastScrollTop) followingBottom = false;
-    else if (distance < 2) followingBottom = true;
+    // At the bottom counts as following even when scrollTop went DOWN to get
+    // there: a message that shrinks (the thinking block closing as the reply
+    // starts) clamps the position, and that is not the user scrolling up.
+    if (distance < 2) followingBottom = true;
+    else if (messagesEl.scrollTop < lastScrollTop) followingBottom = false;
     lastScrollTop = messagesEl.scrollTop;
     if (messagesEl.scrollTop < 400) expandUp?.();
   });
@@ -1413,11 +1483,14 @@ export function renderChat({ scrollBottom = false } = {}) {
     if (staged) renderChat();
   });
 
+  // The key hints live in the send button's tooltip instead of a line of
+  // their own under the input
+  const sendHint = state.settings.sendOnEnter ? t('chat.hintEnter') : t('chat.hintMetaEnter', { mod: MOD });
   const sendBtn = isCurrentChatGenerating()
-    ? el('button', { class: 'btn btn-danger', onclick: () => stopGeneration() }, t('chat.stop'))
-    : el('button', { class: 'btn btn-primary', onclick: () => sendMessage() }, t('chat.send'));
+    ? iconBtn({ class: 'btn-icon send-btn stop', title: t('chat.stop'), 'aria-label': t('chat.stop'), label: t('chat.stop'), onclick: () => stopGeneration() }, icon('stop'))
+    : iconBtn({ class: 'btn-icon send-btn', title: sendHint, 'aria-label': t('chat.send'), label: t('chat.send'), onclick: () => sendMessage() }, icon('arrowUp'));
   const attachBtn = iconBtn({ class: 'btn-icon attach-btn', title: t('chat.attachTitle'), 'aria-label': t('chat.attachTitle'), label: t('label.attach'), onclick: () => attachFiles() },
-    '📎'
+    icon('attach')
   );
   const imageGen = state.settings.imageGen ?? {};
   if (!imageGen.enabled) imageModes.clear();
@@ -1439,7 +1512,7 @@ export function renderChat({ scrollBottom = false } = {}) {
             label: t('label.image'),
             onclick: () => cb.openSettings?.('images'),
           },
-          '🎨'
+          icon('image')
         )
       : iconBtn({
             class: `btn-icon attach-btn img-toggle${imageMode ? ' active' : ''}`,
@@ -1455,20 +1528,19 @@ export function renderChat({ scrollBottom = false } = {}) {
               renderChat();
             },
           },
-          '🎨'
+          icon('image')
         );
 
-  if (pendingAttachments.length) {
-    root.append(
-      el(
+  const chips = pendingAttachments.length
+    ? el(
         'div',
         { id: 'attachment-chips' },
         pendingAttachments.map((a, i) =>
           el(
             'span',
             { class: 'attachment-chip' },
-            a.kind === 'image' ? '🖼 ' : '📄 ',
-            a.name,
+            icon(a.kind === 'image' ? 'image' : 'file', 13),
+            el('span', { class: 'chip-name' }, a.name),
             el('button', {
               class: 'chip-remove',
               title: t('chat.remove'),
@@ -1477,14 +1549,18 @@ export function renderChat({ scrollBottom = false } = {}) {
                 pendingAttachments.splice(i, 1);
                 renderChat();
               },
-            }, '×')
+            }, icon('close', 12))
           )
         )
       )
-    );
-  }
-  root.append(inputResizer, el('div', { id: 'chat-input-bar' }, attachBtn, imageBtn, input, sendBtn));
-  // Live token estimate for the draft, alongside the key hints
+    : null;
+  // One card holds the staged attachments, the input and its buttons; a click
+  // on the card's own padding lands in the input
+  const composer = el('div', { class: 'composer' }, chips, el('div', { id: 'chat-input-bar' }, attachBtn, imageBtn, input, sendBtn));
+  composer.addEventListener('click', (e) => {
+    if (!e.target.closest('button, textarea')) input.focus();
+  });
+  // Live token estimate for the draft
   const draftTokens = el('span', { id: 'draft-tokens' });
   const updateDraftTokens = () => {
     draftTokens.textContent = input.value.trim()
@@ -1492,16 +1568,10 @@ export function renderChat({ scrollBottom = false } = {}) {
       : '';
   };
   input.addEventListener('input', updateDraftTokens);
-  root.append(
-    el(
-      'div',
-      { class: 'input-hint' },
-      el('span', {}, state.settings.sendOnEnter ? t('chat.hintEnter') : t('chat.hintMetaEnter', { mod: MOD })),
-      draftTokens
-    )
-  );
+  root.append(el('div', { id: 'composer-dock' }, inputResizer, composer, el('div', { class: 'input-hint' }, draftTokens)));
 
   main.append(root);
+  const settleToken = ++settleSeq;
   if (draft?.value) input.value = draft.value;
   autoGrow();
   updateDraftTokens();
@@ -1513,7 +1583,7 @@ export function renderChat({ scrollBottom = false } = {}) {
     // decode, content-visibility estimates). Hold the anchor while it does;
     // a user scrolling away flips followingBottom and stops the pinning.
     const settle = (frames) => {
-      if (frames <= 0 || !followingBottom) return;
+      if (frames <= 0 || !followingBottom || settleToken !== settleSeq) return;
       scrollToBottom(true);
       requestAnimationFrame(() => settle(frames - 1));
     };
@@ -1534,17 +1604,17 @@ export function renderChat({ scrollBottom = false } = {}) {
     // bottom-anchored path; a user scroll to the bottom flips followingBottom
     // and stops the hold.
     const settleAnchor = (frames) => {
-      if (frames <= 0 || followingBottom) return;
+      if (frames <= 0 || followingBottom || settleToken !== settleSeq) return;
       restore();
       requestAnimationFrame(() => settleAnchor(frames - 1));
     };
     requestAnimationFrame(() => settleAnchor(12));
   }
-  if (!isCurrentChatGenerating()) {
-    if (mayFocusInput) input.focus();
-    if (draft?.value) {
-      input.setSelectionRange(draft.selStart ?? input.value.length, draft.selEnd ?? input.value.length);
-    }
+  // Also while a reply streams: the next message can be typed meanwhile
+  // (sending waits for the reply to finish)
+  if (mayFocusInput) input.focus();
+  if (draft?.value) {
+    input.setSelectionRange(draft.selStart ?? input.value.length, draft.selEnd ?? input.value.length);
   }
 }
 
@@ -1634,16 +1704,15 @@ function attachmentStrip(msg) {
                 e.stopPropagation();
                 saveAttachmentToDisk(a);
               },
-            }, '⬇')
+            }, icon('download', 14))
           )
-        : el('span', { class: 'attachment-chip' }, '📄 ', a.name)
+        : el('span', { class: 'attachment-chip' }, icon('file', 13), el('span', { class: 'chip-name' }, a.name))
     )
   );
 }
 
 function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
   const isUser = !!msg.is_user;
-  const av = avatar(null, msg.name, 34);
 
   const content = el('div', { class: 'msg-content' });
   // Dots while waiting for the first token — also for a message a regenerate
@@ -1679,48 +1748,46 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
   const actions = el(
     'div',
     { class: 'msg-actions' },
-    iconBtn({ class: 'btn-icon', title: t('common.copy'), 'aria-label': t('chat.copyMessage'), label: t('label.copy'), onclick: () => { navigator.clipboard.writeText(msg.mes); toast(t('common.copied')); } }, '⧉'),
-    iconBtn({ class: 'btn-icon', title: t('chat.edit'), 'aria-label': t('chat.editMessage'), label: t('label.edit'), onclick: () => editMessage(msg, index) }, '✎'),
+    iconBtn({ class: 'btn-icon', title: t('common.copy'), 'aria-label': t('chat.copyMessage'), label: t('label.copy'), onclick: () => { navigator.clipboard.writeText(msg.mes); toast(t('common.copied')); } }, icon('copy', 14)),
+    iconBtn({ class: 'btn-icon', title: t('chat.edit'), 'aria-label': t('chat.editMessage'), label: t('label.edit'), onclick: () => editMessage(msg, index) }, icon('edit', 14)),
     isLastAssistant
-      ? iconBtn({ class: 'btn-icon', title: t('chat.regenerateTitle', { mod: MOD }), 'aria-label': t('chat.regenerateAria'), label: t('label.regenerate'), onclick: () => regenerateLast() }, '↻')
+      ? iconBtn({ class: 'btn-icon', title: t('chat.regenerateTitle', { mod: MOD }), 'aria-label': t('chat.regenerateAria'), label: t('label.regenerate'), onclick: () => regenerateLast() }, icon('regenerate', 14))
       : null,
     isLastAssistant && msg.mes.trim()
-      ? iconBtn({ class: 'btn-icon', title: t('chat.continueResponse'), 'aria-label': t('chat.continueResponse'), label: t('label.cont'), onclick: () => continueLast() }, '⤻')
+      ? iconBtn({ class: 'btn-icon', title: t('chat.continueResponse'), 'aria-label': t('chat.continueResponse'), label: t('label.cont'), onclick: () => continueLast() }, icon('continue', 14))
       : null,
-    iconBtn({ class: 'btn-icon', title: t('chat.branch'), 'aria-label': t('chat.branch'), label: t('label.branch'), onclick: () => branchFrom(index) }, '⑂'),
+    iconBtn({ class: 'btn-icon', title: t('chat.branch'), 'aria-label': t('chat.branch'), label: t('label.branch'), onclick: () => branchFrom(index) }, icon('branch', 14)),
     // No delete on the message still being streamed into — the run owns it
     msg.__streaming
       ? null
-      : iconBtn({ class: 'btn-icon', title: t('chat.deleteTitle'), 'aria-label': t('chat.deleteMessage'), label: t('label.delete'), onclick: (e) => deleteMessage(index, { fromHere: e.shiftKey ? true : null }) }, '🗑')
+      : iconBtn({ class: 'btn-icon', title: t('chat.deleteTitle'), 'aria-label': t('chat.deleteMessage'), label: t('label.delete'), onclick: (e) => deleteMessage(index, { fromHere: e.shiftKey ? true : null }) }, icon('trash', 14))
   );
 
-  const body = el(
+  // No avatar and no visible name: the side and the bubble say who is
+  // speaking. The name stays for screen readers.
+  const body = el('div', { class: 'msg-body' }, el('span', { class: 'sr-only' }, msg.name), attachmentStrip(msg), content);
+  // Under the message: alternatives pager (always shown), then the actions
+  // and the time, which appear on hover or keyboard focus
+  const footer = el(
     'div',
-    { class: 'msg-body' },
-    el(
-      'div',
-      { class: 'msg-header' },
-      el('span', { class: 'msg-name' }, msg.name),
-      el('span', {
-        class: 'msg-time',
-        title: msg.extra?.cost
-          ? t('chat.costTooltip', {
-              inTokens: msg.extra.cost.inTokens.toLocaleString(),
-              outTokens: msg.extra.cost.outTokens.toLocaleString(),
-            }) +
-            (msg.extra.cost.cachedTokens
-              ? ` · ${t('chat.costCachedTooltip', { cached: msg.extra.cost.cachedTokens.toLocaleString() })}`
-              : '') +
-            (msg.extra.cost.usd != null
-              ? ` · ${msg.extra.cost.exact ? '' : '~'}${formatUSD(msg.extra.cost.usd)}`
-              : '') +
-            (msg.extra.cost.model ? ` · ${msg.extra.cost.model}` : '')
-          : undefined,
-      }, formatTime(msg.send_date)),
-      actions
-    ),
-    attachmentStrip(msg),
-    content
+    { class: 'msg-footer' },
+    actions,
+    el('span', {
+      class: 'msg-time',
+      title: msg.extra?.cost
+        ? t('chat.costTooltip', {
+            inTokens: msg.extra.cost.inTokens.toLocaleString(),
+            outTokens: msg.extra.cost.outTokens.toLocaleString(),
+          }) +
+          (msg.extra.cost.cachedTokens
+            ? ` · ${t('chat.costCachedTooltip', { cached: msg.extra.cost.cachedTokens.toLocaleString() })}`
+            : '') +
+          (msg.extra.cost.usd != null
+            ? ` · ${msg.extra.cost.exact ? '' : '~'}${formatUSD(msg.extra.cost.usd)}`
+            : '') +
+          (msg.extra.cost.model ? ` · ${msg.extra.cost.model}` : '')
+        : undefined,
+    }, formatTime(msg.send_date))
   );
 
   // Swipe bar: the last assistant message can view and generate alternatives;
@@ -1729,11 +1796,13 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
   if (!isUser && !msg.__streaming && !isCurrentChatGenerating() && (canGenerate || (msg.swipes?.length ?? 0) > 1)) {
     const count = msg.swipes?.length ?? 1;
     const current = (msg.swipe_id ?? 0) + 1;
-    body.append(
+    footer.prepend(
       el(
         'div',
-        { class: 'swipe-bar' },
-        iconBtn({ class: 'btn-icon', title: t('chat.prevResponse'), 'aria-label': t('chat.prevResponse'), label: t('label.prev'), disabled: current <= 1, onclick: () => swipeAt(index, -1) }, '‹'),
+        // A lone response's pager (only "generate an alternative") stays out of
+        // the way with the other actions; real alternatives are always shown
+        { class: `swipe-bar${count > 1 ? '' : ' solo'}` },
+        iconBtn({ class: 'btn-icon', title: t('chat.prevResponse'), 'aria-label': t('chat.prevResponse'), label: t('label.prev'), disabled: current <= 1, onclick: () => swipeAt(index, -1) }, icon('chevronLeft', 14)),
         el('span', {}, `${current} / ${count}`),
         iconBtn({
           class: 'btn-icon',
@@ -1742,12 +1811,12 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
           label: t('label.next'),
           disabled: !canGenerate && current >= count,
           onclick: () => swipeAt(index, 1),
-        }, '›')
+        }, icon('chevronRight', 14))
       )
     );
   }
 
-  const node = el('div', { class: `msg${isUser ? ' user' : ''}`, dataset: { index } }, av, body);
+  const node = el('div', { class: `msg${isUser ? ' user' : ''}`, dataset: { index } }, body, footer);
   node.style.containIntrinsicSize = `auto ${estimateHeight(msg)}px`;
   msgForNode.set(node, msg);
   return node;
@@ -2330,6 +2399,9 @@ function editMessage(msg, index) {
     )
   );
   textarea.focus();
+  // The editor is taller than the message it replaced; its buttons can end up
+  // under the composer
+  msgEl.scrollIntoView({ block: 'nearest' });
 }
 
 /**
@@ -2627,8 +2699,8 @@ function openModelSwitcher() {
     }
   };
   filter.addEventListener('input', renderList);
-  window.tavern.llm
-    .models(apiConfig())
+  // Session-cached (shared with Settings), so the list is there on reopen
+  fetchModels(apiConfig())
     .then((models) => {
       available = models;
       renderList();
@@ -2964,6 +3036,7 @@ function jumpToMessage(index) {
   if (!target && index >= 0 && index < renderWindowStart) {
     // The hit is above the rendered window (windowed rendering) — widen the
     // window to include it, with some context above, then re-render.
+    followingBottom = false; // or the render would shrink the window back to the newest messages
     renderWindowStart = Math.max(0, index - 20);
     renderChat();
     target = document.querySelector(`#messages [data-index="${index}"]`);
@@ -2973,6 +3046,7 @@ function jumpToMessage(index) {
     // a search jump is an explicit navigation — stop following first or the
     // pin can yank the target back down before the scroll lands.
     followingBottom = false;
+    settleSeq++; // ...and the render's own position hold must not undo the jump
     target.scrollIntoView({ block: 'center' });
     // content-visibility resolves real heights only as regions come into
     // view: the first jump into a far part of a long chat lands on estimated

@@ -146,6 +146,27 @@ export function knownModelPricing(provider, model) {
   return state.settings?.modelPricingCache?.[`${provider}|${model}`] ?? null;
 }
 
+// --- Model lists ---------------------------------------------------------------
+// One fetch per provider + key + server for the session, shared by Settings
+// and the chat's model switcher, so a list that was loaded once is there the
+// moment a picker opens. `force` asks the provider again (Refresh List).
+const modelLists = new Map(); // key -> Promise<models>
+
+export function fetchModels(config, { force = false } = {}) {
+  const key = `${config.provider}|${config.apiKey}|${config.baseURL}`;
+  if (force) modelLists.delete(key);
+  let pending = modelLists.get(key);
+  if (!pending) {
+    pending = window.tavern.llm.models(config);
+    modelLists.set(key, pending);
+    // A failed fetch is not an answer: the next picker asks again
+    pending.catch(() => {
+      if (modelLists.get(key) === pending) modelLists.delete(key);
+    });
+  }
+  return pending;
+}
+
 // --- Unread conversations ----------------------------------------------------
 // settings.unreadConversations: {"CharName/file.jsonl": true} — a reply landed
 // while the conversation was backgrounded and hasn't been opened since.

@@ -430,14 +430,37 @@ parentPort.on('message', ({ id, op, args }) => {
       // List-row data without parsing every message. The stat comes first so
       // the stamp can only be older than the content read, never newer.
       const st = fs.statSync(args.path);
-      const lines = fs.readFileSync(args.path, 'utf8').split('\\n').filter((l) => l.trim());
-      const metadata = lines.length ? JSON.parse(lines[0]) : {};
-      let preview = '';
-      if (lines.length > 1) {
-        // Only the head travels back; the caller truncates by code point
-        try { preview = String(JSON.parse(lines[lines.length - 1]).mes ?? '').slice(0, 512); } catch {}
+      // Lines are counted on the raw bytes and only the first and the last
+      // are decoded: every conversation is summarized at launch, and
+      // decoding and splitting each file whole is most of that cost.
+      const buf = fs.readFileSync(args.path);
+      const blank = (from, to) => {
+        for (let i = from; i < to; i++) {
+          const c = buf[i];
+          if (c !== 32 && c !== 9 && c !== 13) return false;
+        }
+        return true;
+      };
+      let count = 0;
+      let first = null;
+      let last = null;
+      for (let start = 0; start < buf.length; ) {
+        let end = buf.indexOf(10, start);
+        if (end === -1) end = buf.length;
+        if (!blank(start, end)) {
+          last = [start, end];
+          first ??= last;
+          count++;
+        }
+        start = end + 1;
       }
-      result = { mtimeMs: st.mtimeMs, size: st.size, metadata, messageCount: Math.max(0, lines.length - 1), preview };
+      const metadata = first ? JSON.parse(buf.toString('utf8', first[0], first[1])) : {};
+      let preview = '';
+      if (count > 1) {
+        // Only the head travels back; the caller truncates by code point
+        try { preview = String(JSON.parse(buf.toString('utf8', last[0], last[1])).mes ?? '').slice(0, 512); } catch {}
+      }
+      result = { mtimeMs: st.mtimeMs, size: st.size, metadata, messageCount: Math.max(0, count - 1), preview };
     } else if (op === 'rewrite') {
       const lines = [JSON.stringify(args.metadata), ...args.messages.map((m) => JSON.stringify(m))];
       const tmp = args.path + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2);

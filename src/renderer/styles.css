@@ -1,54 +1,43 @@
 /* OpenChat — design system */
 
+/* Every colour is written once as light-dark(light, dark). Which side applies
+   follows color-scheme: the OS preference until the page script has read the
+   saved setting (the main process points that preference at the saved theme
+   before the window opens, so the first paint is already right), then the
+   data-theme attribute the script sets. */
 :root {
-  --bg: #16161c;
-  --bg-raised: #1e1e26;
-  --bg-input: #26262f;
-  --bg-hover: #2c2c38;
-  --border: #32323e;
-  --text: #eef;
-  --text-dim: #a8a8b8;
-  --text-faint: #767686;
+  --bg: light-dark(#ffffff, #17171c);
+  --bg-sidebar: light-dark(#f6f6f8, #121216);
+  --bg-raised: light-dark(#ffffff, #1f1f26);
+  --bg-input: light-dark(#f1f1f5, #25252e);
+  --bg-hover: light-dark(#e8e8ee, #2a2a34);
+  --border: light-dark(#e2e2e9, #2c2c37);
+  --text: light-dark(#16161f, #eef);
+  --text-dim: light-dark(#4e4e60, #a8a8b8);
+  --text-faint: light-dark(#82828f, #767686);
   --accent: #7c6fd4;
   --accent-hover: #8d80e5;
   --accent-text: #ffffff;
   --danger: #d9596a;
-  --danger-hover: #e8707f;
+  --danger-hover: light-dark(#c2404f, #e8707f);
   --danger-text: #ffffff;
-  --info: #6aa9e0;
-  --mark-bg: #e8b75f;
-  --mark-text: #000000;
-  --accent-text-dim: rgba(255, 255, 255, 0.75);
+  --info: light-dark(#2a6fb0, #6aa9e0);
+  --mark-bg: light-dark(#f3cf6a, #e8b75f);
+  --mark-text: light-dark(#16161f, #000000);
   --ok: #5fb878;
-  --user-bubble: #34304e;
-  --char-bubble: #22222c;
-  --quote-color: #e8b75f;
-  --action-color: #a89bd4;
-  --narrative-color: #d8d8e0;
+  --user-bubble: light-dark(#f0f0f4, #2a2a35);
+  --quote-color: light-dark(#a86d10, #e8b75f);
+  --action-color: light-dark(#6a5aac, #a89bd4);
+  --narrative-color: light-dark(#3a3a46, #d8d8e0);
   --chat-font-size: 14px;
   --radius: 10px;
   --sidebar-width: 280px;
+  /* Reading column: messages and the composer share it */
+  --column: 760px;
+  color-scheme: light dark;
 }
-
-[data-theme='light'] {
-  --bg: #f4f4f7;
-  --bg-raised: #ffffff;
-  --bg-input: #ececf1;
-  --bg-hover: #e2e2ea;
-  --border: #d8d8e0;
-  --text: #16161f;
-  --text-dim: #4e4e60;
-  --text-faint: #82828f;
-  --user-bubble: #e3def7;
-  --char-bubble: #ffffff;
-  --quote-color: #a86d10;
-  --action-color: #6a5aac;
-  --narrative-color: #3a3a46;
-  --danger-hover: #c2404f;
-  --info: #2a6fb0;
-  --mark-bg: #f3cf6a;
-  --mark-text: #16161f;
-}
+[data-theme='light'] { color-scheme: light; }
+[data-theme='dark'] { color-scheme: dark; }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -139,6 +128,9 @@ input[type='checkbox'] {
   display: inline-flex; align-items: center; justify-content: center;
   height: 26px; min-width: 26px; padding: 0 5px;
 }
+.icon { display: block; flex-shrink: 0; }
+.btn-icon:disabled { opacity: 0.35; cursor: default; }
+.btn-icon:disabled:hover { background: none; color: var(--text-dim); }
 .btn-icon:hover { background: var(--bg-hover); color: var(--text); }
 /* "Text labels" setting: icon buttons become compact bordered text buttons */
 .btn-icon.btn-text {
@@ -146,7 +138,7 @@ input[type='checkbox'] {
   border: 1px solid var(--border); background: var(--bg-input); white-space: nowrap;
 }
 .btn-icon.btn-text:hover { background: var(--bg-hover); }
-.msg-actions .btn-icon.btn-text { height: 22px; font-size: 11px; padding: 0 6px; }
+.msg-footer .btn-icon.btn-text { height: 22px; font-size: 11px; padding: 0 6px; }
 body.text-buttons #sidebar-nav .nav-btn > span:first-child { display: none; }
 .btn:disabled, .btn-primary:disabled { opacity: 0.5; cursor: default; }
 
@@ -156,7 +148,7 @@ body.text-buttons #sidebar-nav .nav-btn > span:first-child { display: none; }
   width: var(--sidebar-width);
   min-width: 200px;
   max-width: 480px;
-  background: var(--bg-raised);
+  background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
@@ -216,87 +208,47 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 }
 #sidebar-resizer:hover { background: var(--accent); opacity: 0.5; }
 
-#sidebar-search { padding: 0 10px 8px; }
+#sidebar-search { padding: 0 10px 6px; }
+#sidebar-search input { background: transparent; }
+#sidebar-search input:focus { background: var(--bg-input); }
 
 #sidebar-list { flex: 1; overflow-y: auto; padding: 0 8px; }
 
 .sidebar-section-title {
   font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
   color: var(--text-faint);
-  padding: 10px 8px 4px;
+  padding: 14px 8px 4px;
 }
 
 .conv-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 7px 8px;
-  border-radius: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
   cursor: pointer;
   user-select: none;
+  color: var(--text-dim);
 }
-.conv-row:hover { background: var(--bg-hover); }
-.conv-row.selected { background: var(--accent); color: var(--accent-text); }
-.conv-row.selected .conv-sub { color: var(--accent-text-dim); }
-.conv-info { flex: 1; min-width: 0; }
+.conv-row:hover { background: var(--bg-hover); color: var(--text); }
+.conv-row.selected { background: var(--bg-hover); color: var(--text); }
 .conv-name {
-  font-weight: 600;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  display: flex; align-items: center; gap: 5px;
-}
-.conv-sub {
-  font-size: 11.5px; color: var(--text-dim);
+  flex: 1; min-width: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
 /* Row status: streaming dots while a response generates, accent dot for an
-   unopened reply. The .selected overrides keep them visible on the accent
-   background. */
+   unopened reply. */
 .conv-indicator { flex-shrink: 0; display: inline-flex; align-items: center; }
 .conv-indicator .streaming-dots { padding: 0; }
 .conv-indicator .streaming-dots span { width: 4px; height: 4px; }
-.unread-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.conv-row.selected .unread-dot { background: var(--accent-text); }
-.conv-row.selected .streaming-dots span { background: var(--accent-text); }
-
-.avatar {
-  border-radius: 50%;
-  object-fit: cover;
-  background: var(--bg-input);
-  flex-shrink: 0;
-}
-.avatar-fallback {
-  border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-text);
-  display: flex; align-items: center; justify-content: center;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-/* Character has no real image: greyed-out silhouette */
-.avatar-placeholder {
-  border-radius: 50%;
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  color: var(--text-faint);
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-}
-.avatar-placeholder svg { width: 58%; height: 58%; }
+.unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 
 #sidebar-nav {
-  border-top: 1px solid var(--border);
-  padding: 6px 8px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  /* Match the chat input dock's default height (59px bar: 38px min input +
-     2×10px padding + 1px border; 23px hint: 13px line + 2px/8px padding) so
-     the two bottom boxes' top borders meet at the sidebar divide. */
-  min-height: 82px;
-  align-content: center;
+  padding: 6px 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .nav-btn {
   background: none; border: none;
@@ -309,15 +261,9 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 }
 .nav-btn:hover { background: var(--bg-hover); color: var(--text); }
 /* Emphasis by color/background only — a weight change reflows the neighbours */
-.nav-btn.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
-/* Emoji widths vary per glyph — a fixed slot keeps the labels in a column */
+.nav-btn.active { color: var(--text); background: var(--bg-hover); }
 #sidebar-nav .nav-btn { white-space: nowrap; padding: 7px 8px; }
-#sidebar-nav .nav-btn span {
-  width: 18px;
-  display: inline-flex;
-  justify-content: center;
-  flex-shrink: 0;
-}
+#sidebar-nav .nav-btn span { display: inline-flex; flex-shrink: 0; }
 
 /* ------------------------------------------------------------------- Main */
 
@@ -342,73 +288,86 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 
 #chat-root { display: flex; flex-direction: column; height: calc(100 * var(--vh)); position: relative; }
 
+/* The toolbar sits in the window's title strip (which #titlebar makes
+   draggable), so its controls opt out of dragging to stay clickable. */
 .chat-toolbar {
-  display: flex; align-items: center; gap: 8px;
-  padding: 8px 14px 8px 14px;
-  margin-top: 38px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-raised);
+  display: flex; align-items: center; gap: 4px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 12px 0 18px;
+  transition: padding-left 0.22s ease;
 }
+.chat-toolbar button, .chat-toolbar .meta-link { -webkit-app-region: no-drag; }
+/* Sidebar hidden: clear the toggle docked in the corner (and, on macOS, the
+   traffic lights beside it) */
+#app.sidebar-collapsed .chat-toolbar { padding-left: 46px; }
+body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
+#app:not(.sidebar-collapsed) .toolbar-new { display: none; }
 .chat-toolbar .chat-title {
   flex: 1; min-width: 0;
-  display: flex; align-items: center; gap: 9px;
-  font-weight: 600;
+  display: flex; align-items: baseline; gap: 10px;
   white-space: nowrap; overflow: hidden;
 }
+.chat-title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .chat-toolbar .chat-meta {
   font-size: 11px;
-  font-weight: 400;
   color: var(--text-faint);
-  margin-left: 4px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .chat-meta .meta-link { cursor: pointer; text-decoration: underline dotted; }
 .chat-meta .meta-link:hover { color: var(--text); }
 .chat-toolbar .model-chip {
-  font-size: 11px; color: var(--text-dim);
-  background: var(--bg-input);
-  border: 1px solid transparent;
-  padding: 3px 8px; border-radius: 20px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  max-width: 220px;
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--text-dim);
+  background: none;
+  border: none;
+  height: 26px; padding: 0 8px; border-radius: 6px;
+  max-width: 260px;
+  margin-right: 4px;
   cursor: pointer;
 }
-.chat-toolbar .model-chip:hover { border-color: var(--accent); color: var(--text); }
+.model-chip-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-toolbar .model-chip:hover { background: var(--bg-hover); color: var(--text); }
 
 #scroll-bottom-btn {
   position: absolute;
-  right: 22px;
-  bottom: 110px;
-  width: 34px; height: 34px;
+  left: 50%;
+  margin-left: -16px;
+  bottom: 96px;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
   border-radius: 50%;
   background: var(--bg-raised);
   border: 1px solid var(--border);
-  color: var(--text);
-  font-size: 16px;
+  color: var(--text-dim);
   cursor: pointer;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
   opacity: 0;
   pointer-events: none;
   transform: translateY(6px);
-  transition: all 0.15s ease;
+  transition: opacity 0.15s ease, transform 0.15s ease;
   z-index: 3;
 }
 #scroll-bottom-btn.visible { opacity: 1; pointer-events: auto; transform: translateY(0); }
-#scroll-bottom-btn:hover { border-color: var(--accent); }
+#scroll-bottom-btn:hover { color: var(--text); background: var(--bg-hover); }
 
 #messages {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px 8px;
+  padding: 12px 20px 8px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 2px;
 }
 
+/* A message is its text and, under it, a quiet row of actions. No avatars
+   and no name line: your own messages sit in a bubble on the right, replies
+   are plain text across the column. */
 .msg {
   display: flex;
-  gap: 10px;
-  max-width: 880px;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: var(--column);
   width: 100%;
   margin: 0 auto;
   /* Messages must never be squeezed by the flex column — the container
@@ -419,28 +378,31 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
   content-visibility: auto;
   contain-intrinsic-size: auto 90px;
 }
-.msg-body {
-  flex: 1; min-width: 0;
-  background: var(--char-bubble);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 9px 13px 10px;
+.msg-body { min-width: 0; max-width: 100%; width: 100%; }
+.msg.user { align-items: flex-end; }
+.msg.user .msg-body {
+  width: auto;
+  max-width: 82%;
+  background: var(--user-bubble);
+  border-radius: 16px;
+  padding: 8px 14px;
 }
-.msg.user .msg-body { background: var(--user-bubble); }
-.msg-header {
-  display: flex; align-items: baseline; gap: 8px;
-  margin-bottom: 3px;
+/* Editing takes the full column, whoever wrote the message */
+.msg .msg-body:has(.msg-edit-area) { width: 100%; max-width: 100%; background: none; padding: 0; }
+.msg:has(.msg-edit-area) .msg-footer { display: none; }
+.msg-footer {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 26px;
+  margin-top: 2px;
 }
-.msg-name { font-weight: 700; font-size: 12.5px; }
 .msg-time { font-size: 10.5px; color: var(--text-faint); }
-.msg-actions {
-  margin-left: auto;
-  display: flex; gap: 1px;
+.msg-actions { display: flex; gap: 1px; }
+.msg-actions, .msg-time, .swipe-bar.solo {
   opacity: 0;
   transition: opacity 0.12s;
 }
-.msg:hover .msg-actions { opacity: 1; }
-.msg-actions .btn-icon { font-size: 12px; height: 22px; min-width: 22px; padding: 0 4px; }
+.msg:hover :is(.msg-actions, .msg-time, .swipe-bar.solo) { opacity: 1; }
+.msg-footer .btn-icon { height: 22px; min-width: 22px; padding: 0 4px; }
 
 .msg-content {
   font-size: var(--chat-font-size);
@@ -476,11 +438,10 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 .msg-content hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
 
 .swipe-bar {
-  display: flex; align-items: center; gap: 8px;
-  justify-content: flex-end;
-  margin-top: 5px;
+  display: flex; align-items: center; gap: 2px;
   font-size: 11px;
   color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
 
 .msg-edit-area textarea { width: 100%; min-height: 90px; font-size: var(--chat-font-size); }
@@ -496,12 +457,28 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 .streaming-dots span:nth-child(3) { animation-delay: 0.4s; }
 @keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 
+/* Composer: one card in the reading column holding the staged attachments,
+   the input and its buttons */
+#composer-dock {
+  width: 100%;
+  max-width: calc(var(--column) + 40px);
+  margin: 0 auto;
+  padding: 0 20px;
+  flex-shrink: 0;
+  position: relative;
+}
+.composer {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 5px;
+  cursor: text;
+  transition: border-color 0.12s;
+}
+.composer:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
 #chat-input-bar {
-  border-top: 1px solid var(--border);
-  background: var(--bg-raised);
-  padding: 10px 14px;
   display: flex;
-  gap: 10px;
+  gap: 2px;
   align-items: flex-end;
 }
 #chat-input {
@@ -510,25 +487,35 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
   min-height: 38px;
   overflow-y: auto;
   resize: none; /* height is managed by auto-grow + the drag handle */
+  background: none;
+  border: 1px solid transparent; /* keeps the box the auto-grow measures */
+  /* Whole-pixel line box: a fractional one leaves the auto-grown height a
+     hair short and shows a scrollbar on a single line */
+  padding: 8px 6px;
+  line-height: 20px;
+  font-size: var(--chat-font-size);
 }
+#chat-input:focus { border-color: transparent; }
 #input-resizer {
-  height: 5px;
-  margin-bottom: -5px; /* overlap the input bar's top edge */
+  position: absolute;
+  top: -2px; left: 34px; right: 34px;
+  height: 6px;
   cursor: row-resize;
-  flex-shrink: 0;
   z-index: 3;
+  border-radius: 3px;
 }
 #input-resizer:hover { background: var(--accent); opacity: 0.5; }
 .input-hint {
-  font-size: 10.5px; line-height: 13px; /* pinned: #sidebar-nav min-height sums this */
+  font-size: 10.5px; line-height: 13px;
+  height: 21px;
   color: var(--text-faint);
-  padding: 2px 16px 8px; background: var(--bg-raised);
-  display: flex; justify-content: space-between; gap: 10px; align-items: baseline;
+  padding: 3px 8px 0;
+  text-align: right;
 }
 #draft-tokens { white-space: nowrap; }
 
 .error-banner {
-  max-width: 880px; margin: 0 auto; width: 100%;
+  max-width: var(--column); margin: 6px auto; width: 100%;
   background: color-mix(in srgb, var(--danger) 14%, transparent);
   border: 1px solid var(--danger);
   color: var(--danger);
@@ -538,7 +525,7 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
   display: flex; justify-content: space-between; gap: 8px; align-items: center;
 }
 .notice-banner {
-  max-width: 880px; margin: 0 auto; width: 100%;
+  max-width: var(--column); margin: 6px auto; width: 100%;
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   border: 1px solid var(--accent);
   color: var(--text);
@@ -602,7 +589,6 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 .settings-nav {
   width: 185px; flex-shrink: 0;
   border-right: 1px solid var(--border);
-  background: var(--bg-raised);
   padding: 52px 8px 8px;
   display: flex; flex-direction: column; gap: 2px;
 }
@@ -748,7 +734,7 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 .search-snippet mark { background: var(--mark-bg); color: var(--mark-text); border-radius: 2px; }
 
 ::-webkit-scrollbar { width: 9px; height: 9px; }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
 ::-webkit-scrollbar-track { background: transparent; }
 
@@ -758,44 +744,44 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 14px 0;
-  background: var(--bg-raised);
-  border-top: 1px solid var(--border);
+  padding: 5px 5px 2px;
 }
-#attachment-chips + #chat-input-bar { border-top: none; }
 .attachment-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   background: var(--bg-hover);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 3px 10px;
+  border-radius: 8px;
+  padding: 3px 8px;
   font-size: 12px;
   color: var(--text-dim);
   max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
+.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip-remove {
+  display: inline-flex;
   background: none;
   border: none;
-  color: var(--text-dim);
+  color: var(--text-faint);
   cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  padding: 0 0 0 2px;
+  padding: 1px;
+  border-radius: 4px;
 }
 .chip-remove:hover { color: var(--danger); }
 /* Bottom-anchored beside the auto-growing input; 38px matches the input's
    single-line height so the icons center on it until it grows */
-.attach-btn { font-size: 16px; align-self: flex-end; height: 38px; min-width: 32px; }
-#chat-input-bar .btn { min-height: 38px; }
+.attach-btn, .send-btn { align-self: flex-end; height: 38px; min-width: 34px; border-radius: 9px; }
+.attach-btn.btn-text, .send-btn.btn-text { height: 30px; margin-bottom: 4px; }
+/* Send is the one filled control on the screen */
+.send-btn { width: 34px; height: 34px; margin: 2px; background: var(--accent); color: var(--accent-text); }
+.send-btn:hover { background: var(--accent-hover); color: var(--accent-text); }
+.send-btn.stop { background: var(--text); color: var(--bg); }
+.send-btn.stop:hover { background: var(--text-dim); color: var(--bg); }
+.send-btn.btn-text { width: auto; border-color: transparent; background: var(--accent); }
+.send-btn.btn-text:hover { background: var(--accent-hover); }
 .img-toggle.active {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  outline: 1.5px solid var(--accent);
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-hover);
 }
 
 .msg-attachments {
@@ -823,10 +809,16 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 /* ------------------------------------------------------- Conversation list */
 
 .new-chat-btn {
-  display: block;
-  width: calc(100% - 16px);
-  margin: 8px;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
 }
+.new-chat-btn:hover { background: var(--bg-hover); }
 
 .msg-attachment-frame { position: relative; display: inline-block; }
 .img-save-btn {
@@ -845,9 +837,8 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 /* --------------------------------------------- Chat tools & onboarding */
 
 .btn-icon.active {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  outline: 1.5px solid var(--accent);
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-hover);
 }
 
 /* Onboarding wizard provider choices (buttons styled as list rows) */
@@ -866,13 +857,16 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 .onboarding-provider:hover { border-color: var(--accent); background: var(--bg-hover); }
 
 /* Message actions stay reachable by keyboard, not just hover */
-.msg-actions button:focus-visible { opacity: 1; }
-.msg:focus-within .msg-actions { opacity: 1; }
+.msg:focus-within :is(.msg-actions, .msg-time, .swipe-bar.solo) { opacity: 1; }
 
 /* --------------------------- Markdown upgrades: links, tables, code blocks */
 
-:root { --tok-comment: #6f7487; --tok-string: #93c584; --tok-number: #d8a05f; --tok-keyword: #8d80e5; }
-[data-theme='light'] { --tok-comment: #8a8a96; --tok-string: #3e7d3e; --tok-number: #a15c0d; --tok-keyword: #5a4bbf; }
+:root {
+  --tok-comment: light-dark(#8a8a96, #6f7487);
+  --tok-string: light-dark(#3e7d3e, #93c584);
+  --tok-number: light-dark(#a15c0d, #d8a05f);
+  --tok-keyword: light-dark(#5a4bbf, #8d80e5);
+}
 
 .md-link { color: var(--accent-hover); text-decoration: none; }
 .md-link:hover { text-decoration: underline; }
@@ -970,6 +964,7 @@ html[lang^='ja'] .msg-content {
 @media (prefers-reduced-motion: reduce) {
   #sidebar { transition: none; }
   #sidebar-toggle { transition: none; }
-  #scroll-bottom-btn, .msg-actions, #toast, .img-save-btn { transition: none; }
+  .chat-toolbar, .composer { transition: none; }
+  #scroll-bottom-btn, .msg-actions, .msg-time, .swipe-bar.solo, #toast, .img-save-btn { transition: none; }
   .streaming-dots span:not(.sr-only) { animation: none; opacity: 0.6; }
 }

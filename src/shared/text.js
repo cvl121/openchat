@@ -17,7 +17,13 @@ export function truncateChars(s, n) {
  * Latin combining marks are stripped — kana voicing marks (ば vs は) and other
  * scripts are left alone.
  */
-const NON_ASCII_RE = /[^\x00-\x7f]/;
+// Characters that can fold to something else. ASCII is handled by
+// toLowerCase alone, and nothing in U+3000–U+9FFF (CJK punctuation, kana,
+// Han) or U+AC00–U+D7AF (Hangul syllables) changes: none has a lowercase
+// form or a same-length decomposition. Leaving them out keeps a search over
+// Chinese, Japanese or Korean chats from calling foldChar once per character.
+const FOLDABLE_RE = /[^\x00-\x7f\u3000-\u9fff\uac00-\ud7af]/;
+const FOLDABLE_ALL_RE = /[^\x00-\x7f\u3000-\u9fff\uac00-\ud7af]/gu;
 const FOLD_CACHE = new Map(); // per-code-point fold results (unique chars are few)
 
 function foldChar(ch) {
@@ -32,8 +38,8 @@ function foldChar(ch) {
 
 export function foldText(s) {
   const lower = String(s ?? '').toLowerCase();
-  // ASCII text needs no folding at all — this is the common case for entire
-  // English chat corpora, and search scans megabytes of it per keystroke
-  if (!NON_ASCII_RE.test(lower)) return lower;
-  return lower.replace(/[^\x00-\x7f]/gu, foldChar);
+  // Most text needs no folding at all — entire English or CJK chat corpora —
+  // and search scans megabytes of it per query
+  if (!FOLDABLE_RE.test(lower)) return lower;
+  return lower.replace(FOLDABLE_ALL_RE, foldChar);
 }

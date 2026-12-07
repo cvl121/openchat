@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol, net, Menu, shell, safeStorage, clipboard, ipcMain } from 'electron';
+import { app, BrowserWindow, protocol, net, Menu, shell, safeStorage, clipboard, ipcMain, nativeTheme } from 'electron';
 import path from 'node:path';
 import url from 'node:url';
 import {
@@ -11,7 +11,7 @@ import {
   flushChatWrites,
   QUIT_FLUSH_MS,
 } from './storage.js';
-import { registerIPC } from './ipc.js';
+import { registerIPC, applyNativeTheme } from './ipc.js';
 import { checkForUpdate } from './updates.js';
 import { t, setLocale, resolveLocale } from '../shared/i18n.js';
 
@@ -29,7 +29,9 @@ function createWindow() {
     minWidth: 860,
     minHeight: 540,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    backgroundColor: '#1a1a1f',
+    // The page's own background (styles.css --bg), so the window never
+    // flashes another colour before the page paints
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#17171c' : '#ffffff',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -210,8 +212,10 @@ function startApp() {
   // Deletions go to the OS trash so misclicks are recoverable
   setTrashItem((p) => shell.trashItem(p));
   // Menu labels and main-process error messages follow the UI language
-  const locale = resolveLocale(loadSettings().language, app.getLocale());
+  const settings = loadSettings();
+  const locale = resolveLocale(settings.language, app.getLocale());
   setLocale(locale);
+  applyNativeTheme(settings.theme); // before the window is created
   registerIPC();
   buildMenu();
   // The renderer re-resolves the locale on startup and on setting changes

@@ -23,6 +23,7 @@ import {
   rememberModelContext,
   knownModelContext,
   rememberModelPricing,
+  fetchModels,
 } from '../state.js';
 import { sliderRow, checkboxRow, textRow, textareaRow, selectRow, combobox, iconBtn, fieldId } from '../components.js';
 import { t, LOCALES, LOCALE_LABELS } from '../../../shared/i18n.js';
@@ -61,8 +62,13 @@ const SECTIONS = () => [
   ...(isAdvanced() && state.settings.developerMode ? [['developer', t('settings.sectionDeveloper')]] : []),
 ];
 
+let renderedSection = null;
+
 export function renderSettings() {
   const main = document.getElementById('main');
+  // A toggle that re-renders the page (many do) must not throw the reader
+  // back to the top of the section they were in
+  const prevScroll = renderedSection === section ? (main.querySelector('.settings-content')?.scrollTop ?? 0) : 0;
   clear(main);
 
   const nav = el('div', { class: 'settings-nav' });
@@ -98,24 +104,13 @@ export function renderSettings() {
   content.append(renderers[section]());
 
   main.append(el('div', { class: 'settings-layout' }, nav, content));
+  renderedSection = section;
+  content.scrollTop = prevScroll;
 }
 
 // ---------------------------------------------------------------------------
 // API
 
-// Model lists cached per provider+key so the picker fills without a click
-const modelCache = new Map();
-
-async function fetchModels(config, { force = false } = {}) {
-  const cacheKey = `${config.provider}|${config.apiKey}|${config.baseURL}`;
-  if (force) modelCache.delete(cacheKey);
-  let models = modelCache.get(cacheKey);
-  if (!models) {
-    models = await window.tavern.llm.models(config);
-    modelCache.set(cacheKey, models);
-  }
-  return models;
-}
 
 /** Model list → combobox items, matching the chat model switcher's rows. */
 function comboItems(models) {

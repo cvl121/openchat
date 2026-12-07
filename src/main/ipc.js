@@ -2,7 +2,7 @@
 // Streaming LLM responses are pushed to the renderer as `llm:chunk` /
 // `llm:done` / `llm:error` events keyed by requestId.
 
-import { app, ipcMain, dialog, BrowserWindow, shell } from 'electron';
+import { app, ipcMain, dialog, BrowserWindow, shell, nativeTheme } from 'electron';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as storage from './storage.js';
@@ -42,10 +42,24 @@ function wrap(handler) {
   };
 }
 
+/**
+ * Point the OS-level colour preference at the app's saved theme. The page's
+ * stylesheet follows that preference until its script has loaded the
+ * settings, so a light-theme user no longer gets a dark window at launch, and
+ * native menus and dialogs match the app instead of the system.
+ */
+export function applyNativeTheme(theme) {
+  nativeTheme.themeSource = theme === 'light' || theme === 'dark' ? theme : 'system';
+}
+
 export function registerIPC() {
   // Settings
   ipcMain.handle('settings:load', wrap(() => storage.loadSettings()));
-  ipcMain.handle('settings:save', wrap((settings) => storage.saveSettings(settings)));
+  ipcMain.handle('settings:save', wrap((settings) => {
+    const saved = storage.saveSettings(settings);
+    applyNativeTheme(settings?.theme);
+    return saved;
+  }));
   // Drop a key blob the keychain can no longer decrypt (Settings offers this
   // once apiKeysDecryptFailed is set); resolves to the freshly loaded settings
   ipcMain.handle('settings:discardStoredKeys', wrap(() => storage.discardStoredKeys()));
@@ -53,6 +67,7 @@ export function registerIPC() {
   ipcMain.on('settings:saveSync', (event, settings) => {
     try {
       storage.saveSettings(settings);
+      applyNativeTheme(settings?.theme);
       event.returnValue = { ok: true };
     } catch (err) {
       event.returnValue = { ok: false, error: err.message ?? String(err) };

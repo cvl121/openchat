@@ -27,9 +27,9 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 
 ### Chat
 - **Streaming responses** rendered live as tokens arrive, with a Stop button / Escape key — plus automatic retry with backoff on rate limits and server errors, and a stall timeout so a dead connection never hangs a chat
-- **File uploads** — attach images and text files via the 📎 button or drag-and-drop, or paste images from the clipboard; images go to multimodal models as image parts, text files are inlined into the prompt
-- **Image generation** — enable in Settings → Images to get a 🎨 button that sends your prompt to a dedicated image provider/model (separate from your chat model) — an image-capable OpenRouter or Gemini model, or NovelAI's diffusion models with their canvas size, steps, guidance, sampler, and undesired-content options right there; generated images render in the chat and can be saved to Downloads or any folder. Asking the chat model for an image in a plain message also works: if the chat model can't produce one, the request is automatically re-routed to your image model
-- **Assistant prompt & conversation instructions** — set the assistant's system prompt in Settings → General, and add per-conversation instructions with 📝 in the toolbar
+- **File uploads** — attach images and text files via the attach button or drag-and-drop, or paste images from the clipboard; images go to multimodal models as image parts, text files are inlined into the prompt
+- **Image generation** — enable in Settings → Images to get an image button that sends your prompt to a dedicated image provider/model (separate from your chat model) — an image-capable OpenRouter or Gemini model, or NovelAI's diffusion models with their canvas size, steps, guidance, sampler, and undesired-content options right there; generated images render in the chat and can be saved to Downloads or any folder. Asking the chat model for an image in a plain message also works: if the chat model can't produce one, the request is automatically re-routed to your image model
+- **Assistant prompt & conversation instructions** — set the assistant's system prompt in Settings → General, and add per-conversation instructions with the note button in the toolbar
 - **Chat compression** — long chats are summarized in the background (threshold configurable) so each new reply stops resending the full history; Advanced mode can customize the summarization prompt
 - **Token counters** — live token estimate for your draft, plus a per-conversation counter (with compressed-message count) in the toolbar; estimates are script-aware (CJK text is counted at ~1 token per character) so context trimming works correctly for Japanese, Chinese, and Korean chats
 - **Account balance** — OpenRouter users see their remaining credits in Settings → API
@@ -72,7 +72,7 @@ Regular mode is the default — everything works out of the box with sensible pa
 | [OpenAI](https://platform.openai.com) | API key | GPT models via Chat Completions. |
 | [Anthropic Claude](https://console.anthropic.com) | API key | Messages API with proper system-prompt and turn-alternation handling. |
 | [Google Gemini](https://aistudio.google.com) | API key | Streaming via SSE. |
-| [NovelAI](https://novelai.net) | Persistent API token | Image generation only (the 🎨 button): NAI Diffusion V3–V5 models with size/steps/sampler/guidance options, Anlas balance shown in Settings → Images. Pair it with any chat provider above. |
+| [NovelAI](https://novelai.net) | Persistent API token | Image generation only (the image button): NAI Diffusion V3–V5 models with size/steps/sampler/guidance options, Anlas balance shown in Settings → Images. Pair it with any chat provider above. |
 
 All requests run in the Electron main process (no CORS issues) and stream. Rate limits and server errors retry automatically with backoff; a stalled stream times out after two minutes. OpenAI reasoning models (o-series, GPT-5) get their parameter quirks (`max_completion_tokens`, unsupported sampler settings omitted) handled for you. Use **Settings → API → Test Connection** to verify a key with a tiny request.
 

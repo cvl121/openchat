@@ -217,6 +217,8 @@ function bindShortcuts() {
   document.addEventListener('keydown', (e) => {
     const mod = e.metaKey || e.ctrlKey;
     if (e.key === 'Escape') {
+      // Escape that cancels an IME composition is not a request to stop
+      if (e.isComposing || e.keyCode === 229) return;
       // A modal owns Escape while it's open; don't also stop generation
       if (isCurrentChatGenerating() && !document.querySelector('.modal-overlay')) stopGeneration();
       return;
@@ -241,7 +243,7 @@ function bindShortcuts() {
       toggleSidebar();
     } else if (key === 'n') {
       e.preventDefault();
-      if (inChat) newChat();
+      if (inChat && !e.repeat) newChat();
     } else if (key === 'f') {
       e.preventDefault();
       if (inChat && state.selectedCharacter) openSearch();

@@ -3,6 +3,7 @@
 import { el, clear, relativeDate, toast, confirmDialog, promptDialog, stripMarkdown, keyboardClickable, uiZoom, IS_MAC } from '../util.js';
 import { state, scheduleSettingsSave, runFor, isUnread, ASSISTANT_CHARACTER } from '../state.js';
 import { streamingDots } from '../components.js';
+import { icon } from '../icons.js';
 import { t } from '../../../shared/i18n.js';
 import { foldText, truncateChars } from '../../../shared/text.js';
 
@@ -55,9 +56,7 @@ const SHORTCUT_HINT = IS_MAC ? '⌘\\' : 'Ctrl+\\';
 
 function renderCollapseControls() {
   document.body.classList.toggle('platform-mac', IS_MAC);
-  const btn = el('button', { id: 'sidebar-toggle', class: 'btn-icon', onclick: toggleSidebar });
-  btn.innerHTML =
-    '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>';
+  const btn = el('button', { id: 'sidebar-toggle', class: 'btn-icon', onclick: toggleSidebar }, icon('sidebar', 18));
   document.body.append(btn);
   applySidebarCollapsed();
 }
@@ -165,8 +164,9 @@ function renderConversationList() {
   host.append(
     el(
       'button',
-      { class: 'btn btn-primary new-chat-btn', onclick: () => callbacks.newChat?.() },
-      t('sidebar.newChat')
+      { class: 'new-chat-btn', onclick: () => callbacks.newChat?.() },
+      icon('plus'),
+      el('span', {}, t('sidebar.newChat'))
     )
   );
 
@@ -216,18 +216,12 @@ function conversationRow(convo, isPinned) {
     'div',
     {
       class: `conv-row${selected ? ' selected' : ''}`,
+      // One line per conversation: the date heading above places it in time,
+      // and the exact age and size are a hover away
+      title: `${relativeDate(convo.mtime)} · ${t('common.nMessages', { count: convo.messageCount })}`,
       onclick: () => callbacks.selectConversation?.(convo.file),
     },
-    el(
-      'div',
-      { class: 'conv-info' },
-      el('div', { class: 'conv-name' }, conversationTitle(convo)),
-      el(
-        'div',
-        { class: 'conv-sub' },
-        `${relativeDate(convo.mtime)} · ${t('common.nMessages', { count: convo.messageCount })}`
-      )
-    ),
+    el('div', { class: 'conv-name' }, conversationTitle(convo)),
     rowIndicator({
       processing: !!runFor(ASSISTANT_NAME, convo.file),
       unread: isUnread(ASSISTANT_NAME, convo.file),
@@ -325,8 +319,8 @@ function showMenu({ x, y }, items) {
 function renderNav() {
   const host = document.getElementById('sidebar-nav');
   clear(host);
-  const items = [['settings', '⚙️', t('nav.settings')]];
-  for (const [view, icon, label] of items) {
+  const items = [['settings', 'settings', t('nav.settings')]];
+  for (const [view, iconName, label] of items) {
     host.append(
       el(
         'button',
@@ -335,7 +329,7 @@ function renderNav() {
           'aria-current': state.view === view ? 'page' : null,
           onclick: () => callbacks.navigate?.(view),
         },
-        el('span', {}, icon),
+        el('span', {}, icon(iconName)),
         label
       )
     );

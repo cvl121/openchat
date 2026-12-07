@@ -115,15 +115,25 @@ let livePricingFetchedAt = 0;
 const LIVE_PRICING_TTL_MS = 6 * 60 * 60 * 1000;
 const LIVE_PRICING_RETRY_MS = 10 * 60 * 1000;
 
-async function ensureLivePricing() {
+let livePricingFetch = null;
+
+function ensureLivePricing() {
+  // A caller that arrives while the catalog is still downloading waits for
+  // that same download; returning at once would price its list from the
+  // static table and leave those prices cached in the page.
+  if (livePricingFetch) return livePricingFetch;
   const age = Date.now() - livePricingFetchedAt;
-  if (livePricingIndex ? age < LIVE_PRICING_TTL_MS : age < LIVE_PRICING_RETRY_MS) return;
+  if (livePricingIndex ? age < LIVE_PRICING_TTL_MS : age < LIVE_PRICING_RETRY_MS) return Promise.resolve();
   livePricingFetchedAt = Date.now();
-  try {
-    const models = await listModels({ provider: 'openrouter', apiKey: '', baseURL: '' });
-    const index = buildLivePricingIndex(models);
-    if (index.size) livePricingIndex = index;
-  } catch {} // offline — static table covers it; retry after the backoff
+  livePricingFetch = (async () => {
+    try {
+      const models = await listModels({ provider: 'openrouter', apiKey: '', baseURL: '' });
+      const index = buildLivePricingIndex(models);
+      if (index.size) livePricingIndex = index;
+    } catch {} // offline — static table covers it; retry after the backoff
+    livePricingFetch = null;
+  })();
+  return livePricingFetch;
 }
 
 function referencePricing(provider, modelId) {

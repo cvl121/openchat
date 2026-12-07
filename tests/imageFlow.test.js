@@ -60,7 +60,8 @@ test('imageFollowupAction: placeholder without image → reroute when enabled, o
 
 test('hint message tells the user what to do', () => {
   assert.match(imageHintMessage(), /Image Generation/);
-  assert.match(imageHintMessage(), /🎨/);
+  // The two apps name the button differently (an emoji in one, words in the other)
+  assert.match(imageHintMessage(), /🎨|image button/);
 });
 
 test('decorateModelError: unknown-model errors point at the right settings', () => {
