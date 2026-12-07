@@ -308,11 +308,14 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   display: flex; align-items: baseline; gap: 10px;
   white-space: nowrap; overflow: hidden;
 }
-.chat-title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+/* When the toolbar runs out of room the counts give way first, then the
+   model name, and the title last */
+.chat-title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 72px; }
 .chat-toolbar .chat-meta {
   font-size: 11px;
   color: var(--text-faint);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 0 1000 auto; min-width: 0;
 }
 .chat-meta .meta-link { cursor: pointer; text-decoration: underline dotted; }
 .chat-meta .meta-link:hover { color: var(--text); }
@@ -323,6 +326,8 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   border: none;
   height: 26px; padding: 0 8px; border-radius: 6px;
   max-width: 260px;
+  min-width: 64px;
+  flex: 0 4 auto;
   margin-right: 4px;
   cursor: pointer;
 }
