@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { sendMessage, listModels, getCredits, testConnection, LLMError, PROVIDERS, FALLBACK_MODELS, lookupModelPricing, buildLivePricingIndex, lookupLivePricing, sseEvents, claudeRejectsSampling, openRouterClaudeRejectsSampling, mapGeminiModels, isKeyRejection } from '../src/main/llm.js';
+import { sendMessage, listModels, getCredits, testConnection, LLMError, PROVIDERS, FALLBACK_MODELS, lookupModelPricing, buildLivePricingIndex, lookupLivePricing, lookupLiveContext, sseEvents, claudeRejectsSampling, claudeRejectsPrefill, claudeSupportsEffort, acceptsPrefill, isOpenAIChatModel, setFetch, openRouterClaudeRejectsSampling, mapGeminiModels, isKeyRejection } from '../src/main/llm.js';
 import { makeZip } from './helpers/zip.js';
 import { APP_NAME } from '../src/shared/appInfo.js';
 
@@ -1248,5 +1248,203 @@ test('openrouter: Claude 4.7+ and the -latest aliases get no sampling parameters
     assert.equal(full.min_p, 0.1);
   } finally {
     server.close();
+  }
+});
+
+/** Send `messages` non-streaming and return the request body the provider received. */
+async function sentBody(server, messages, overrides, params = {}) {
+  const cfg = config(server, overrides);
+  Object.assign(cfg.params, { stream_response: false }, params);
+  await sendMessage(messages, cfg, null);
+  return server.lastRequest.body;
+}
+
+test('continue: a model that takes no prefill is asked for the rest in a user turn', async () => {
+  assert.equal(claudeRejectsPrefill('claude-sonnet-4-6'), true);
+  assert.equal(claudeRejectsPrefill('claude-opus-5-5'), true);
+  assert.equal(claudeRejectsPrefill('claude-fable-5-2'), true);
+  assert.equal(claudeRejectsPrefill('claude-haiku-4-5-20251001'), false);
+  assert.equal(claudeRejectsPrefill('claude-3-5-haiku-20241022'), false);
+  assert.equal(acceptsPrefill({ provider: 'gemini', model: 'gemini-2.5-pro' }), true);
+  assert.equal(acceptsPrefill({ provider: 'openrouter', model: '~anthropic/claude-sonnet-latest' }), false);
+  const server = await startMockServer();
+  try {
+    const partial = [{ role: 'user', content: 'tell me a story' }, { role: 'assistant', content: 'Once upon' }];
+    // Claude 4.6+ answers a trailing assistant message with a 400
+    let body = await sentBody(server, partial, { provider: 'claude', model: 'claude-sonnet-4-6' });
+    assert.deepEqual(body.messages.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.equal(body.messages[1].content[0].text, 'Once upon');
+    assert.match(body.messages[2].content[0].text, /Continue your previous message/);
+    // Older Claude models continue a prefill in place
+    body = await sentBody(server, partial, { provider: 'claude', model: 'claude-haiku-4-5-20251001' });
+    assert.equal(body.messages.at(-1).role, 'assistant');
+    body = await sentBody(server, partial, { provider: 'openai', model: 'gpt-4o' });
+    assert.equal(body.messages.at(-1).role, 'user');
+    body = await sentBody(server, partial, { model: 'anthropic/claude-opus-4.8' });
+    assert.equal(body.messages.at(-1).role, 'user');
+    body = await sentBody(server, partial, { model: 'meta-llama/llama-3.3-70b-instruct' });
+    assert.equal(body.messages.at(-1).role, 'assistant');
+    // An ordinary turn is left alone
+    body = await sentBody(server, partial.slice(0, 1), { provider: 'claude', model: 'claude-sonnet-4-6' });
+    assert.equal(body.messages.length, 1);
+  } finally {
+    server.close();
+  }
+});
+
+test('claude: reasoning effort and the conversation cache breakpoint', async () => {
+  assert.equal(claudeSupportsEffort('claude-sonnet-5-5'), true);
+  assert.equal(claudeSupportsEffort('claude-opus-4-5-20251101'), true);
+  assert.equal(claudeSupportsEffort('claude-haiku-4-5-20251001'), false);
+  const server = await startMockServer();
+  try {
+    const turns = [
+      { role: 'system', content: 'be brief' },
+      { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'two' },
+      { role: 'user', content: 'three' },
+    ];
+    const claude = { provider: 'claude', model: 'claude-sonnet-5-5' };
+    let body = await sentBody(server, turns, claude, { reasoning_effort: 'medium' });
+    assert.deepEqual(body.output_config, { effort: 'medium' });
+    // The system prompt and the end of the conversation are both cached
+    assert.deepEqual(body.system[0].cache_control, { type: 'ephemeral' });
+    assert.deepEqual(body.messages.at(-1).content.at(-1).cache_control, { type: 'ephemeral' });
+    assert.equal(body.messages[0].content[0].cache_control, undefined);
+    // No model-independent "off": 'none' asks for the lowest effort
+    body = await sentBody(server, turns, claude, { reasoning_effort: 'none' });
+    assert.deepEqual(body.output_config, { effort: 'low' });
+    body = await sentBody(server, turns, claude, { reasoning_effort: 'auto' });
+    assert.equal(body.output_config, undefined);
+    // A model without the effort parameter is never sent one
+    body = await sentBody(server, turns, { provider: 'claude', model: 'claude-haiku-4-5-20251001' }, { reasoning_effort: 'high' });
+    assert.equal(body.output_config, undefined);
+    // A first turn or a one-shot request writes no conversation cache
+    body = await sentBody(server, turns.slice(0, 2), claude);
+    assert.equal(body.messages.at(-1).content.at(-1).cache_control, undefined);
+    // OpenRouter passes the same breakpoint through for Anthropic models only
+    body = await sentBody(server, turns, { model: '~anthropic/claude-sonnet-latest' });
+    assert.deepEqual(body.messages[0].content[0].cache_control, { type: 'ephemeral' });
+    assert.deepEqual(body.messages.at(-1).content.at(-1), { type: 'text', text: 'three', cache_control: { type: 'ephemeral' } });
+    body = await sentBody(server, turns, { model: 'openai/gpt-4o' });
+    assert.equal(body.messages.at(-1).content, 'three');
+    // The direct OpenAI API takes an effort level on its reasoning models
+    body = await sentBody(server, turns, { provider: 'openai', model: 'o4-mini' }, { reasoning_effort: 'low' });
+    assert.equal(body.reasoning_effort, 'low');
+    body = await sentBody(server, turns, { provider: 'openai', model: 'o4-mini' }, { reasoning_effort: 'none' });
+    assert.equal(body.reasoning_effort, undefined);
+    body = await sentBody(server, turns, { provider: 'openai', model: 'gpt-4o' }, { reasoning_effort: 'low' });
+    assert.equal(body.reasoning_effort, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test('attached PDFs go to each provider in its own file format', async () => {
+  const server = await startMockServer();
+  try {
+    const dataURL = 'data:application/pdf;base64,JVBERi0=';
+    const messages = [{ role: 'user', content: 'summarize this', files: [{ name: 'paper.pdf', dataURL }] }];
+    const filePart = { type: 'file', file: { filename: 'paper.pdf', file_data: dataURL } };
+    let body = await sentBody(server, messages, {});
+    assert.deepEqual(body.messages[0].content, [{ type: 'text', text: 'summarize this' }, filePart]);
+    // The free extractor is named: the default would route some models to paid OCR
+    assert.deepEqual(body.plugins, [{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
+    body = await sentBody(server, messages, { provider: 'openai', model: 'gpt-4o' });
+    assert.deepEqual(body.messages[0].content[1], filePart);
+    assert.equal(body.plugins, undefined);
+    body = await sentBody(server, messages, { provider: 'claude', model: 'claude-sonnet-5-5' });
+    assert.deepEqual(body.messages[0].content[0], {
+      type: 'document',
+      source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0=' },
+    });
+    body = await sentBody(server, messages, { provider: 'gemini', model: 'gemini-2.5-pro' });
+    assert.deepEqual(body.contents[0].parts.at(-1), { inline_data: { mime_type: 'application/pdf', data: 'JVBERi0=' } });
+    // A provider without PDF input gets the text alone
+    body = await sentBody(server, messages, { provider: 'nanogpt' });
+    assert.equal(body.messages[0].content, 'summarize this');
+    // No PDF, no plugin
+    body = await sentBody(server, [{ role: 'user', content: 'hi' }], {});
+    assert.equal(body.plugins, undefined);
+  } finally {
+    server.close();
+  }
+});
+
+test('openai: only chat models are listed', () => {
+  for (const id of ['gpt-4o', 'gpt-4o-mini', 'gpt-4.1', 'o3', 'o4-mini', 'gpt-5.1', 'chatgpt-4o-latest', 'gpt-4o-search-preview']) {
+    assert.equal(isOpenAIChatModel(id), true, id);
+  }
+  for (const id of [
+    'gpt-4o-realtime-preview', 'gpt-4o-audio-preview', 'gpt-4o-transcribe', 'gpt-4o-mini-tts', 'gpt-image-1',
+    'gpt-3.5-turbo-instruct', 'text-embedding-3-small', 'whisper-1', 'dall-e-3', 'gpt-5-codex', 'o3-pro', 'o3-deep-research', 'gpt-5-pro-2025-10-06',
+  ]) {
+    assert.equal(isOpenAIChatModel(id), false, id);
+  }
+});
+
+test('openrouter: reasoning "off" on a model that cannot turn it off falls back to the model default', async () => {
+  const seen = [];
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const json = JSON.parse(body);
+      seen.push(json.reasoning ?? null);
+      if (json.reasoning?.effort === 'none') {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Reasoning is mandatory for this endpoint and cannot be disabled.' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'thought about it' }, finish_reason: 'stop' }] }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const cfg = config(server);
+    Object.assign(cfg.params, { stream_response: false, reasoning_effort: 'none' });
+    assert.equal(await sendMessage([{ role: 'user', content: 'hi' }], cfg, null), 'thought about it');
+    assert.deepEqual(seen, [{ effort: 'none' }, null]); // one retry, without the setting
+    // Any other 400 is still an error, reported once
+    seen.length = 0;
+    cfg.params.reasoning_effort = 'high';
+    server.removeAllListeners('request');
+    server.on('request', (req, res) => {
+      req.resume();
+      seen.push(1);
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Reasoning is mandatory for this endpoint and cannot be disabled.' } }));
+    });
+    await assert.rejects(sendMessage([{ role: 'user', content: 'hi' }], cfg, null), /cannot be disabled/);
+    assert.equal(seen.length, 1);
+  } finally {
+    server.close();
+  }
+});
+
+// Last: it fills the module's live catalog, which earlier pricing tests expect empty
+test('model lists: Claude reports its own context window, OpenAI takes it from the catalog', async () => {
+  const index = buildLivePricingIndex([{ id: 'openai/gpt-4o', context: 128000, pricing: { inPerM: 2.5, outPerM: 10 } }]);
+  assert.equal(lookupLiveContext(index, 'openai', 'gpt-4o'), 128000);
+  assert.equal(lookupLiveContext(index, 'openai', 'gpt-unknown'), null);
+  setFetch(async (url) => {
+    const target = String(url);
+    if (target.startsWith('https://openrouter.ai')) {
+      return Response.json({ data: [{ id: 'openai/gpt-4o', context_length: 128000, pricing: { prompt: '0.0000025', completion: '0.00001' } }] });
+    }
+    if (target.includes('anthropic')) {
+      return Response.json({ data: [{ id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', max_input_tokens: 1000000 }] });
+    }
+    return Response.json({ data: [{ id: 'gpt-4o' }, { id: 'gpt-4o-realtime-preview' }, { id: 'text-embedding-3-small' }] });
+  });
+  try {
+    const claude = await listModels({ provider: 'claude', apiKey: 'k', baseURL: '' });
+    assert.equal(claude[0].context, 1000000);
+    const openai = await listModels({ provider: 'openai', apiKey: 'k', baseURL: '' });
+    assert.deepEqual(openai.map((m) => m.id), ['gpt-4o']);
+    assert.equal(openai[0].context, 128000);
+  } finally {
+    setFetch(null);
   }
 });

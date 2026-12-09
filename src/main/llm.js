@@ -14,6 +14,18 @@ import { zipImageDataURLs } from './zip.js';
 
 export { PROVIDERS };
 
+// The HTTP transport. Under Electron the main process swaps in net.fetch
+// (setFetch), which goes through Chromium's network stack and so follows the
+// system proxy settings; Node's own fetch ignores them, and behind a
+// corporate proxy every request would fail. Under plain Node (tests) it is
+// the global fetch, looked up per call so a test can stub it.
+const nodeFetch = (...args) => fetch(...args);
+let fetchImpl = nodeFetch;
+
+export function setFetch(fn) {
+  fetchImpl = fn ?? nodeFetch;
+}
+
 // Reference list prices in USD per million tokens {inPerM, outPerM}, used for
 // providers whose model-list API doesn't report pricing (only OpenRouter does).
 // Matched by exact model id first, then longest key prefix — so dated ids like
@@ -83,7 +95,12 @@ function normalizeModelId(id) {
   return id.toLowerCase().replace(/\./g, '-').replace(/-\d{8}$/, '');
 }
 
-/** Build a {"provider|normalizedId" -> pricing} index from an OpenRouter model list. */
+/**
+ * Build a {"provider|normalizedId" -> {inPerM, outPerM, context}} index from
+ * an OpenRouter model list. The context window rides along: OpenAI's own
+ * model list reports none, and without one the app falls back to its small
+ * manual context size for models that take hundreds of thousands of tokens.
+ */
 export function buildLivePricingIndex(orModels) {
   const index = new Map();
   for (const m of orModels ?? []) {
@@ -97,7 +114,7 @@ export function buildLivePricingIndex(orModels) {
     const key = `${provider}|${normalizeModelId(slug.split(':')[0])}`;
     const existing = index.get(key);
     if (!existing || (existing.variant && !isVariant)) {
-      index.set(key, { inPerM: m.pricing.inPerM, outPerM: m.pricing.outPerM, variant: isVariant });
+      index.set(key, { inPerM: m.pricing.inPerM, outPerM: m.pricing.outPerM, context: m.context ?? null, variant: isVariant });
     }
   }
   return index;
@@ -108,6 +125,12 @@ export function lookupLivePricing(index, provider, modelId) {
   if (!index || !modelId) return null;
   const hit = index.get(`${provider}|${normalizeModelId(modelId)}`);
   return hit ? { inPerM: hit.inPerM, outPerM: hit.outPerM } : null;
+}
+
+/** Context window for a native provider/model from a live index, or null. */
+export function lookupLiveContext(index, provider, modelId) {
+  if (!index || !modelId) return null;
+  return index.get(`${provider}|${normalizeModelId(modelId)}`)?.context ?? null;
 }
 
 let livePricingIndex = null;
@@ -134,6 +157,10 @@ function ensureLivePricing() {
     livePricingFetch = null;
   })();
   return livePricingFetch;
+}
+
+function referenceContext(provider, modelId) {
+  return lookupLiveContext(livePricingIndex, provider, modelId);
 }
 
 function referencePricing(provider, modelId) {
@@ -207,7 +234,7 @@ function fallbackModels(provider) {
   return (FALLBACK_MODELS[provider] ?? []).map((id) => ({
     id,
     name: MODEL_DISPLAY_NAMES[provider]?.[id] ?? id,
-    context: null,
+    context: referenceContext(provider, id),
     // An image-only provider's every model is an image model
     imageOutput: !!PROVIDERS[provider]?.imageOnly,
     pricing: referencePricing(provider, id),
@@ -237,7 +264,7 @@ function effectiveBaseURL(config) {
  * LLMError carrying the status; `errorFor(status)` customizes its message.
  */
 async function fetchJSON(url, { headers = {}, timeoutMs = 15_000, errorFor = null } = {}) {
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+  const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) {
     // The body says why (Gemini reports a bad key as a plain 400)
     const body = await readErrorBody(res);
@@ -269,12 +296,49 @@ function splitLeadingSystem(messages) {
   };
 }
 
-function openAIContent(m) {
-  if (!m.images?.length) return m.content;
+/** Attached PDFs of a message ({name, dataURL}), for providers that read them. */
+function pdfFiles(m, config) {
+  return PROVIDERS[config.provider]?.pdfInput ? (m.files ?? []).filter((f) => parseDataURL(f?.dataURL)) : [];
+}
+
+function openAIContent(m, config) {
+  const files = pdfFiles(m, config);
+  if (!m.images?.length && !files.length) return m.content;
   return [
     ...(m.content ? [{ type: 'text', text: m.content }] : []),
-    ...m.images.map((url) => ({ type: 'image_url', image_url: { url } })),
+    // The Chat Completions file part (OpenAI and OpenRouter): PDFs only
+    ...files.map((f) => ({ type: 'file', file: { filename: f.name || 'document.pdf', file_data: f.dataURL } })),
+    ...(m.images ?? []).map((url) => ({ type: 'image_url', image_url: { url } })),
   ];
+}
+
+// What a model that cannot be prefilled is asked instead (see acceptsPrefill)
+const CONTINUE_INSTRUCTION =
+  'Continue your previous message from exactly where it stops. Write only what comes next: start with the very next ' +
+  'characters (with a leading space or line break if one is needed), repeat nothing, and add no introduction.';
+
+/**
+ * Whether the model continues a trailing assistant message in place (a
+ * prefill), which is how "Continue" resumes a reply cut off at the token
+ * limit. Claude 4.6 and later answer a prefill with a 400, and OpenAI's chat
+ * models start a fresh reply instead of continuing; both get the partial
+ * reply followed by a user turn asking for the rest.
+ */
+export function acceptsPrefill(config) {
+  const model = String(config.model ?? '').toLowerCase();
+  if (config.provider === 'claude') return !claudeRejectsPrefill(model);
+  if (config.provider === 'openai') return false;
+  if (config.provider === 'openrouter') {
+    const m = /^~?([^/]+)\/(.+)$/.exec(model);
+    if (m?.[1] === 'openai') return false;
+    if (m?.[1] === 'anthropic') return !(/-latest(?=[:@]|$)/.test(m[2]) || claudeRejectsPrefill(m[2]));
+  }
+  return true;
+}
+
+function withContinuation(messages, config) {
+  if (messages.at(-1)?.role !== 'assistant' || acceptsPrefill(config)) return messages;
+  return [...messages, { role: 'user', content: CONTINUE_INSTRUCTION }];
 }
 
 function openAICompatibleBody(messages, config, stream) {
@@ -291,7 +355,7 @@ function openAICompatibleBody(messages, config, stream) {
   const samplerless = config.provider === 'openrouter' && openRouterClaudeRejectsSampling(config.model);
   const body = {
     model: config.model,
-    messages: messages.map((m) => ({ role: m.role, content: openAIContent(m) })),
+    messages: messages.map((m) => ({ role: m.role, content: openAIContent(m, config) })),
     ...(reasoning
       ? { max_completion_tokens: p.max_tokens }
       : samplerless
@@ -326,11 +390,30 @@ function openAICompatibleBody(messages, config, stream) {
     // which OpenRouter passes through; other vendors cache prefixes implicitly.
     // The leading system message is the stable block by construction (see
     // promptBuilder.js), so mark its end.
-    if (/^anthropic\//.test(config.model)) {
+    if (/^~?anthropic\//.test(config.model)) {
       const first = body.messages[0];
       if (first?.role === 'system' && typeof first.content === 'string') {
         first.content = [{ type: 'text', text: first.content, cache_control: { type: 'ephemeral' } }];
       }
+      // A second breakpoint at the end of an ongoing conversation: the next
+      // turn then reads everything up to here at the cached rate instead of
+      // paying for the whole history again. Not on a first turn or a
+      // one-shot request (title, summary), where a cache write is a
+      // surcharge nothing will ever read back.
+      const last = body.messages.at(-1);
+      if (last && last !== first && body.messages.some((m) => m.role === 'assistant')) {
+        if (typeof last.content === 'string' && last.content) {
+          last.content = [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }];
+        } else if (Array.isArray(last.content)) {
+          const text = last.content.findLast((part) => part.type === 'text');
+          if (text) text.cache_control = { type: 'ephemeral' };
+        }
+      }
+    }
+    // PDFs go through OpenRouter's free text extractor. Left to its default,
+    // a model without native file input is routed to a paid OCR engine.
+    if (messages.some((m) => pdfFiles(m, config).length)) {
+      body.plugins = [{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }];
     }
   }
   // OpenAI streams omit usage unless asked (non-streaming always reports it)
@@ -342,6 +425,11 @@ function openAICompatibleBody(messages, config, stream) {
   // sends nothing and leaves the model at its own default.
   if (config.provider === 'openrouter' && p.reasoning_effort && p.reasoning_effort !== 'auto') {
     body.reasoning = { effort: p.reasoning_effort };
+  }
+  // The direct OpenAI API takes the three levels every reasoning model
+  // accepts. 'none' is left out: the o-series rejects it.
+  if (reasoning && !/chat/.test(config.model) && ['low', 'medium', 'high'].includes(p.reasoning_effort)) {
+    body.reasoning_effort = p.reasoning_effort;
   }
   return body;
 }
@@ -404,6 +492,20 @@ function novelAIBody(messages, config) {
   };
 }
 
+/** {major, minor} of a "claude-<family>-<major>[-<minor>]" id, or null for older naming. */
+function claudeVersion(model) {
+  // A dated snapshot's 8 digits are not a minor
+  const m = /^claude-[a-z]+-(\d+)(?:[-.](\d{1,2}))?(?=[-.@:]|$)/.exec(String(model ?? '').toLowerCase());
+  return m ? { major: Number(m[1]), minor: Number(m[2] ?? 0) } : null;
+}
+
+function claudeAtLeast(model, major, minor) {
+  const id = String(model ?? '').toLowerCase();
+  if (/fable|mythos/.test(id)) return true; // newer than every numbered rule below
+  const v = claudeVersion(id);
+  return !!v && (v.major > major || (v.major === major && v.minor >= minor));
+}
+
 /**
  * Claude 4.7 and later reject a non-default temperature, top_p or top_k with
  * a 400 on the API version this app speaks (2023-06-01), so those models get
@@ -412,14 +514,17 @@ function novelAIBody(messages, config) {
  * "claude-haiku-4-5-20251001", "claude-3-5-haiku-…") keep their samplers.
  */
 export function claudeRejectsSampling(model) {
-  const id = String(model ?? '').toLowerCase();
-  if (/fable|mythos/.test(id)) return true;
-  // "claude-<family>-<major>[-<minor>]"; a dated snapshot's 8 digits are not a minor
-  const m = /^claude-[a-z]+-(\d+)(?:[-.](\d{1,2}))?(?=[-.@:]|$)/.exec(id);
-  if (!m) return false;
-  const major = Number(m[1]);
-  const minor = Number(m[2] ?? 0);
-  return major > 4 || (major === 4 && minor >= 7);
+  return claudeAtLeast(model, 4, 7);
+}
+
+/** Claude 4.6 and later answer a prefilled (trailing assistant) message with a 400. */
+export function claudeRejectsPrefill(model) {
+  return claudeAtLeast(model, 4, 6);
+}
+
+/** Models that take output_config.effort: Opus 4.5, and everything from 4.6 on. */
+export function claudeSupportsEffort(model) {
+  return claudeAtLeast(model, 4, 6) || /^claude-opus-4-5(?=[-.@:]|$)/.test(String(model ?? '').toLowerCase());
 }
 
 /** The same rule for OpenRouter ids: "anthropic/claude-opus-4.8", "~anthropic/claude-sonnet-latest". */
@@ -432,6 +537,7 @@ export function openRouterClaudeRejectsSampling(model) {
 function buildRequest(messages, config, stream) {
   const base = effectiveBaseURL(config);
   const p = config.params;
+  if (!PROVIDERS[config.provider]?.imageOnly) messages = withContinuation(messages, config);
 
   switch (config.provider) {
     case 'openrouter':
@@ -463,6 +569,9 @@ function buildRequest(messages, config, stream) {
       const { system, rest } = splitLeadingSystem(messages);
       const inline = rest.map((m) => (m.role === 'system' ? { ...m, role: 'user' } : m));
       const blocksOf = (m) => [
+        ...pdfFiles(m, config)
+          .map((f) => parseDataURL(f.dataURL))
+          .map(({ data }) => ({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data } })),
         ...(m.images ?? [])
           .map(parseDataURL)
           .filter(Boolean)
@@ -502,10 +611,23 @@ function buildRequest(messages, config, stream) {
         else body.temperature = Math.min(p.temperature, 1.0);
         if (p.top_k > 0) body.top_k = p.top_k;
       }
+      // Thinking depth. Claude has no "off" that every model accepts (Opus
+      // 5.5 answers a disabled thinking block with a 400), so 'none' asks
+      // for the lowest effort instead.
+      if (p.reasoning_effort && p.reasoning_effort !== 'auto' && claudeSupportsEffort(config.model)) {
+        body.output_config = { effort: p.reasoning_effort === 'none' ? 'low' : p.reasoning_effort };
+      }
       // Cache the stable prefix: below the model's minimum cacheable length
-      // the marker is a no-op, above it every following turn reads the card,
-      // persona, and constant lore at the cached-token rate.
+      // the marker is a no-op, above it every following turn reads the
+      // system prompt at the cached-token rate.
       if (system) body.system = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
+      // And the conversation so far, once there is one: a breakpoint on the
+      // last block lets the next turn read everything before it from the
+      // cache. A first turn or a one-shot request (title, summary) gets
+      // none: writing a cache nobody reads back only costs the surcharge.
+      if (turns.some((turn) => turn.role === 'assistant')) {
+        turns.at(-1).content.at(-1).cache_control = { type: 'ephemeral' };
+      }
       if (p.stop_sequences?.length) body.stop_sequences = p.stop_sequences;
       return {
         url: `${base}/messages`,
@@ -532,6 +654,9 @@ function buildRequest(messages, config, stream) {
               .map(parseDataURL)
               .filter(Boolean)
               .map(({ mime, data }) => ({ inline_data: { mime_type: mime, data } })),
+            ...pdfFiles(m, config)
+              .map((f) => parseDataURL(f.dataURL))
+              .map(({ data }) => ({ inline_data: { mime_type: 'application/pdf', data } })),
           ],
         }))
         .filter((c) => c.parts.length);
@@ -913,6 +1038,15 @@ function isRetryable(err) {
   return true; // fetch-level network failure
 }
 
+function reasoningCannotBeDisabled(req, err) {
+  return (
+    req.body?.reasoning?.effort === 'none' &&
+    err instanceof LLMError &&
+    err.status === 400 &&
+    /reasoning[^.]*(mandatory|cannot be disabled|can't be disabled)/i.test(err.body ?? '')
+  );
+}
+
 function retryDelayMs(err, attempt) {
   if (err?.retryAfterMs != null) return Math.min(err.retryAfterMs, 30_000);
   return 1000 * 2 ** attempt; // 1s, 2s
@@ -970,6 +1104,15 @@ export async function sendMessage(messages, config, onChunk, { signal, onImage, 
     try {
       return await attemptSend(req, config, stream, callbacks, signal);
     } catch (err) {
+      // Reasoning set to off on a model that cannot turn it off (OpenRouter:
+      // "Reasoning is mandatory for this endpoint and cannot be disabled").
+      // Off means off where the model allows it: send the request again at
+      // the model's own default instead of failing every message.
+      if (reasoningCannotBeDisabled(req, err) && !delivered && !signal?.aborted) {
+        delete req.body.reasoning;
+        attempt--;
+        continue;
+      }
       if (delivered || attempt >= MAX_SEND_RETRIES || !isRetryable(err) || signal?.aborted) throw err;
       await abortableDelay(retryDelayMs(err, attempt), signal);
     }
@@ -993,7 +1136,7 @@ async function attemptSend(req, config, stream, { onChunk, onImage, onFinishReas
   };
   resetIdle();
   try {
-    const response = await fetch(req.url, {
+    const response = await fetchImpl(req.url, {
       method: 'POST',
       headers: req.headers,
       body: JSON.stringify(req.body),
@@ -1179,6 +1322,18 @@ export function mapGeminiModels(json) {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * Whether an id from OpenAI's model list can be used for chat. The list also
+ * holds speech, transcription, realtime, image and embedding models, the
+ * completions-only "instruct" ones, and models served only by the Responses
+ * API ("-pro", Codex, deep research): each fails on chat/completions.
+ */
+export function isOpenAIChatModel(id) {
+  const name = String(id ?? '').toLowerCase();
+  if (!/gpt|^o\d/.test(name)) return false;
+  return !/audio|realtime|transcribe|tts|image|embedding|moderation|instruct|codex|deep-research|-pro(?=-|$)/.test(name);
+}
+
 /** The provider's live catalog, mapped to listModels' shape. Throws on failure. */
 async function fetchModelList(config, pricingReady) {
   switch (config.provider) {
@@ -1208,8 +1363,8 @@ async function fetchModelList(config, pricingReady) {
       });
       await pricingReady; // reference prices come from the live index when it landed
       return (json.data ?? [])
-        .map((m) => ({ id: m.id, name: m.id, context: null, imageOutput: false, pricing: referencePricing('openai', m.id) }))
-        .filter((m) => /gpt|^o\d/.test(m.id))
+        .filter((m) => isOpenAIChatModel(m.id))
+        .map((m) => ({ id: m.id, name: m.id, context: referenceContext('openai', m.id), imageOutput: false, pricing: referencePricing('openai', m.id) }))
         .sort((a, b) => a.id.localeCompare(b.id));
     }
     case 'nanogpt': {
@@ -1239,7 +1394,14 @@ async function fetchModelList(config, pricingReady) {
       });
       await pricingReady;
       return (json.data ?? [])
-        .map((m) => ({ id: m.id, name: m.display_name ?? m.id, context: null, imageOutput: false, pricing: referencePricing('claude', m.id) }))
+        .map((m) => ({
+          id: m.id,
+          name: m.display_name ?? m.id,
+          // The Models API reports the window itself; the catalog covers a gap
+          context: m.max_input_tokens || referenceContext('claude', m.id),
+          imageOutput: false,
+          pricing: referencePricing('claude', m.id),
+        }))
         .sort((a, b) => a.id.localeCompare(b.id));
     }
     case 'gemini': {
@@ -1296,7 +1458,9 @@ export async function testConnection(config) {
   const messages = [{ role: 'user', content: 'Say "ok" and nothing else.' }];
   const testConfig = {
     ...config,
-    params: { ...config.params, max_tokens: 16, stream_response: false, stop_sequences: [], seed: -1 },
+    // Room for a reasoning model to think before its two-letter answer: with
+    // a tighter cap the whole budget goes to thinking and the sample is empty
+    params: { ...config.params, max_tokens: 512, stream_response: false, stop_sequences: [], seed: -1 },
   };
   const started = Date.now();
   const text = await sendMessage(messages, testConfig, null, {

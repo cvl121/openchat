@@ -18,7 +18,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 
 - **Speaks your language** — the entire UI is available in **English, Spanish, Simplified Chinese, and Japanese**. It follows your system language automatically, or pick one in Settings → General → Language. Dates, relative times, search, and token counting are locale-aware, and the app menu switches too.
 - **Bring your own key** — designed primarily around **OpenRouter** (one key, hundreds of models, live searchable model list; sign in from the app and it sets the key up for you, nothing to paste), with **NanoGPT** (another one-key-many-models aggregator), OpenAI, Anthropic Claude, and Google Gemini also supported, plus **NovelAI** for image generation.
-- **Attachments & images** — attach images and text files to messages (multimodal models see the images; text files are inlined), and image-capable models can reply with images that are saved locally.
+- **Attachments & images** — attach images, PDFs and text files to messages (multimodal models see the images, text files are inlined, PDFs go to the providers that read them), and image-capable models can reply with images that are saved locally.
 - **Local-first** — conversations, settings, and API keys never leave your machine except as requests to your chosen AI provider. The only other network calls are an optional once-a-day version check against GitHub Releases (Settings → General) and an anonymous fetch of OpenRouter's public model catalog to show reference pricing for other providers' models (cached for ~6 hours).
 - **Portable formats** — conversations are plain JSONL files (the SillyTavern chat format) that import and export one by one, and generation presets import from and export to SillyTavern preset JSON.
 - **Two user modes** — Regular mode keeps the UI clean and simple; Advanced mode unlocks deep customization of AI responses (see below).
@@ -27,7 +27,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 
 ### Chat
 - **Streaming responses** rendered live as tokens arrive, with a Stop button / Escape key — plus automatic retry with backoff on rate limits and server errors, and a stall timeout so a dead connection never hangs a chat
-- **File uploads** — attach images and text files via the attach button or drag-and-drop, or paste images from the clipboard; images go to multimodal models as image parts, text files are inlined into the prompt
+- **File uploads** — attach images, PDFs and text files via the attach button or drag-and-drop, or paste images from the clipboard; images go to multimodal models as image parts, text files are inlined into the prompt, and PDFs are sent as files to OpenRouter (text extraction), OpenAI, Claude and Gemini
 - **Image generation** — enable in Settings → Images to get an image button that sends your prompt to a dedicated image provider/model (separate from your chat model) — an image-capable OpenRouter or Gemini model, or NovelAI's diffusion models with their canvas size, steps, guidance, sampler, and undesired-content options right there; generated images render in the chat and can be saved to Downloads or any folder. Asking the chat model for an image in a plain message also works: if the chat model can't produce one, the request is automatically re-routed to your image model
 - **Assistant prompt & conversation instructions** — set the assistant's system prompt in Settings → General, and add per-conversation instructions with the note button in the toolbar
 - **Chat compression** — long chats are summarized in the background (threshold configurable) so each new reply stops resending the full history; Advanced mode can customize the summarization prompt
@@ -41,7 +41,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 - **Quick model switcher** — click the model chip in the toolbar to search the provider's model list or jump back to a recent model, without a trip to Settings
 - **Conversations** — every conversation auto-saves and gets an automatic title; rename, pin, export (Markdown or JSONL), or delete from the sidebar (right-click), and import SillyTavern/OpenChat `.jsonl` chats. Deletions go to the OS trash, not straight to oblivion
 - **Unified search** — search the current conversation or all chats from one dialog; matching is case- and accent-insensitive ("jose" finds "José"), and results jump straight to the matching message
-- **Tavern-flavored markdown** — `"dialogue"` (including CJK quoting: `「…」`, `『…』`, `“…”`), `*actions*`, and narrative text each get their own color; headers, bold, blockquotes, lists, tables, strikethrough, and rules are supported, with all input HTML-escaped
+- **Markdown** — headers, bold, italics, blockquotes, nested and numbered lists, tables, strikethrough, links, rules, and code blocks with syntax highlighting and a copy button, with all input HTML-escaped
 - **Links & code** — markdown and bare URLs open safely in your browser (http/https only); fenced code blocks get language-aware syntax highlighting (JS/TS, Python, JSON, Bash, CSS, HTML) and a one-click copy button — still zero dependencies
 - **In-app updates** — a daily check against GitHub Releases shows a banner when a new version is out (toggle or run manually in Settings → General; no data about you is sent); one click downloads the update and restarts into it (macOS, Windows, and Linux AppImage — deb installs and source checkouts link to the release instead), and after you update, a one-time What's New dialog summarizes the changes in your language
 
@@ -121,7 +121,7 @@ Settings → Data → **Import Data Folder**: select an existing OpenChat data f
 | Ctrl + Tab / Ctrl + Shift + Tab | Next / previous conversation |
 | Enter / Shift+Enter | Send / newline (configurable; Cmd/Ctrl+Enter sends when send-on-Enter is off) |
 | ↑ (in empty input) | Edit your last message |
-| Double-click a message | Edit it |
+| Cmd/Ctrl + Enter / Escape (while editing a message) | Save / cancel the edit |
 | Escape | Stop generating / close dialog |
 
 ## Data Storage

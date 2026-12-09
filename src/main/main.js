@@ -12,6 +12,7 @@ import {
   QUIT_FLUSH_MS,
 } from './storage.js';
 import { registerIPC, applyNativeTheme } from './ipc.js';
+import { setFetch } from './llm.js';
 import { checkForUpdate } from './updates.js';
 import { t, setLocale, resolveLocale } from '../shared/i18n.js';
 
@@ -106,7 +107,13 @@ function attachContextMenu(win) {
 
 function buildMenu() {
   const isMac = process.platform === 'darwin';
-  const send = (channel) => () => BrowserWindow.getFocusedWindow()?.webContents.send(channel);
+  // macOS keeps the app (and this menu) alive with every window closed: an
+  // item chosen then brings a window back instead of doing nothing
+  const send = (channel) => () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    if (win) win.webContents.send(channel);
+    else if (app.isReady()) createWindow();
+  };
   const template = [
     ...(isMac
       ? [{
@@ -165,6 +172,7 @@ function startUpdateChecks() {
       const update = await checkForUpdate({
         currentVersion: app.getVersion(),
         skippedVersion: settings.skippedUpdateVersion,
+        fetchImpl: systemFetch,
       });
       if (update) BrowserWindow.getAllWindows()[0]?.webContents.send('updates:available', update);
     } catch {
@@ -174,6 +182,14 @@ function startUpdateChecks() {
   setTimeout(run, 10_000);
   setInterval(run, 24 * 60 * 60 * 1000);
 }
+
+/**
+ * fetch through Chromium's network stack, which follows the system proxy
+ * settings (Node's own fetch does not, so behind a corporate proxy nothing
+ * would connect). No cookies are kept or sent, and nothing is served from
+ * the HTTP cache: these are API calls, not page loads.
+ */
+const systemFetch = (input, init) => net.fetch(input, { ...init, credentials: 'omit', cache: 'no-store' });
 
 // One instance per data folder. A second process would hold its own copy of
 // the settings in memory and write the whole file back on every change and at
@@ -216,7 +232,8 @@ function startApp() {
   const locale = resolveLocale(settings.language, app.getLocale());
   setLocale(locale);
   applyNativeTheme(settings.theme); // before the window is created
-  registerIPC();
+  setFetch(systemFetch); // provider requests follow the system proxy
+  registerIPC({ fetchImpl: systemFetch });
   buildMenu();
   // The renderer re-resolves the locale on startup and on setting changes
   ipcMain.on('i18n:setLocale', (_event, code) => {

@@ -27,6 +27,7 @@ import {
 } from './views/chat.js';
 import { initSettings, renderSettings, showSettingsSection } from './views/settings.js';
 import { signInControl } from './openrouterSignIn.js';
+import { icon } from './icons.js';
 
 const VIEWS = {
   chat: renderChat,
@@ -58,25 +59,12 @@ function applyLocale() {
   clearRenderCache(); // cached message HTML embeds localized copy-buttons
 }
 
-// Default chat colors (current + legacy) are dark-theme-tuned. When the user
-// hasn't customized them, let each theme's stylesheet pick readable colors —
-// otherwise the dark-tuned defaults render as faint gray on the light theme.
-const DEFAULT_CHAT_COLORS = {
-  '--quote-color': { key: 'quoteColor', defaults: ['#e8b75f'] },
-  '--action-color': { key: 'actionColor', defaults: ['#9b8ec4', '#a89bd4'] },
-  '--narrative-color': { key: 'narrativeColor', defaults: ['#c8c8d0', '#d8d8e0'] },
-};
-
 function applyAppearance() {
   const s = state.settings;
   const root = document.documentElement;
   const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
   const dark = s.theme === 'dark' || (s.theme === 'system' && prefersDark);
   root.dataset.theme = dark ? 'dark' : 'light';
-  for (const [cssVar, { key, defaults }] of Object.entries(DEFAULT_CHAT_COLORS)) {
-    if (defaults.includes(s.chatStyle[key])) root.style.removeProperty(cssVar);
-    else root.style.setProperty(cssVar, s.chatStyle[key]);
-  }
   root.style.setProperty('--chat-font-size', `${s.chatStyle.fontSize}px`);
   root.style.setProperty('--sidebar-width', `${s.sidebarWidth ?? 280}px`);
   root.style.setProperty('--app-font-size', `${s.appFontSize ?? 13}px`);
@@ -122,7 +110,9 @@ function showOnboarding() {
           'button',
           { class: 'onboarding-provider list-row', onclick: () => stepConnect(id) },
           el('div', { class: 'list-main' },
-            el('div', { class: 'list-title' }, PROVIDERS[id].label, id === 'openrouter' ? ' ⭐' : ''),
+            el('div', { class: 'list-title' },
+              PROVIDERS[id].label,
+              id === 'openrouter' ? el('span', { class: 'mode-badge', style: { marginLeft: '8px' } }, t('onboarding.recommended')) : null),
             el('div', { class: 'list-sub' }, t(`onboarding.blurb.${id}`)))
         )
       ),
@@ -187,6 +177,7 @@ function showOnboarding() {
             btn.disabled = true;
             apply();
             status.textContent = t('onboarding.testing');
+            status.style.color = '';
             try {
               await saveSettingsNow();
               const config = {
@@ -200,7 +191,8 @@ function showOnboarding() {
               status.textContent = t('onboarding.connected', { ms: result.latencyMs });
               setTimeout(finish, 600);
             } catch (err) {
-              status.textContent = `✗ ${err.message}`;
+              status.textContent = err.message;
+              status.style.color = 'var(--danger)';
               btn.disabled = false;
             }
           },
@@ -393,7 +385,7 @@ async function showUpdateBanner({ version, url }) {
         banner.remove();
       },
     }, t('updates.skipVersion')),
-    el('button', { class: 'update-banner-close', title: t('common.dismiss'), 'aria-label': t('common.dismiss'), onclick: () => banner.remove() }, '×')
+    el('button', { class: 'update-banner-close', title: t('common.dismiss'), 'aria-label': t('common.dismiss'), onclick: () => banner.remove() }, icon('close', 14))
   );
   document.body.append(banner);
 }

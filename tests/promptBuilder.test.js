@@ -6,6 +6,7 @@ import {
   applicableWorldEntries,
   buildGreeting,
   summaryAfterRemoval,
+  pdfTokens,
 } from '../src/renderer/js/promptBuilder.js';
 
 const character = {
@@ -742,4 +743,25 @@ test('summaryAfterRemoval: shift inside the summarized region, drop on a crossin
   // The input is never mutated, and no summary stays no summary
   assert.equal(summary.upToIndex, 10);
   assert.equal(summaryAfterRemoval(undefined, 0, 1, 5), null);
+});
+
+test('attached PDFs ride along as files only where the provider reads them', () => {
+  const dataURL = `data:application/pdf;base64,${'A'.repeat(400000)}`;
+  const chatHistory = [
+    { name: 'Bob', is_user: true, mes: 'what does it say?', _attachments: [{ kind: 'pdf', name: 'paper.pdf', dataURL }] },
+  ];
+  const args = { character: { name: 'Assistant' }, chatHistory, userName: 'Bob' };
+  const stats = {};
+  const withPDF = buildMessages({ ...args, pdfInput: true, stats });
+  assert.deepEqual(withPDF.at(-1), { role: 'user', content: 'what does it say?', files: [{ name: 'paper.pdf', dataURL }] });
+  // The file counts toward the prompt size (about 26k tokens per megabyte)
+  assert.ok(stats.promptTokens > pdfTokens(dataURL));
+  assert.ok(pdfTokens(dataURL) > 7000 && pdfTokens(dataURL) < 8000);
+  assert.equal(pdfTokens('data:application/pdf;base64,AAAA'), 1500);
+  // Elsewhere the model is told the name, as for any unreadable file
+  const nameOnly = buildMessages({ ...args });
+  assert.deepEqual(nameOnly.at(-1), { role: 'user', content: 'what does it say?\n\n[Attached file: paper.pdf]' });
+  // A PDF with no text of its own is still a message
+  const bare = buildMessages({ ...args, chatHistory: [{ ...chatHistory[0], mes: '' }], pdfInput: true });
+  assert.equal(bare.at(-1).files.length, 1);
 });

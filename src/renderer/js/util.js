@@ -186,6 +186,8 @@ export function toast(message, kind = 'info') {
   let node = document.getElementById('toast');
   if (!node) {
     node = el('div', { id: 'toast', role: 'status' });
+    // A click puts it away early (a long error stays up for a while)
+    node.addEventListener('click', () => node.classList.remove('visible'));
     document.body.append(node);
   }
   // Set the politeness before the text changes so the announcement uses it
@@ -193,7 +195,11 @@ export function toast(message, kind = 'info') {
   node.textContent = message;
   node.className = `toast-${kind} visible`;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => node.classList.remove('visible'), 3200);
+  // An error is read, not glanced at, and a provider's can run to a
+  // paragraph: it stays in proportion to its length, up to 12 seconds
+  const text = String(message ?? '');
+  const duration = kind === 'error' ? Math.min(12000, 3200 + text.length * 40) : 3200;
+  toastTimer = setTimeout(() => node.classList.remove('visible'), duration);
 }
 
 const FOCUSABLE = 'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';

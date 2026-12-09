@@ -9,7 +9,8 @@
 // imageGen (selectable as the dedicated image
 // provider for the 🎨 button), imageOnly (generates images but cannot chat —
 // hidden from the chat-provider pickers, keyed from the Image Generation
-// settings group instead).
+// settings group instead), pdfInput (attached PDFs are sent to the model as
+// files; elsewhere the model only learns the file's name).
 
 export const PROVIDERS = {
   openrouter: {
@@ -20,6 +21,7 @@ export const PROVIDERS = {
     keyURL: 'https://openrouter.ai/keys',
     authURL: 'https://openrouter.ai/auth',
     imageGen: true,
+    pdfInput: true,
   },
   nanogpt: {
     label: 'NanoGPT',
@@ -34,13 +36,15 @@ export const PROVIDERS = {
     requiresKey: true,
     defaultModel: 'gpt-4o-mini',
     keyURL: 'https://platform.openai.com/api-keys',
+    pdfInput: true,
   },
   claude: {
     label: 'Anthropic Claude',
     baseURL: 'https://api.anthropic.com/v1',
     requiresKey: true,
-    defaultModel: 'claude-sonnet-4-6',
+    defaultModel: 'claude-sonnet-5-5',
     keyURL: 'https://console.anthropic.com/',
+    pdfInput: true,
   },
   gemini: {
     label: 'Google Gemini',
@@ -49,6 +53,7 @@ export const PROVIDERS = {
     defaultModel: 'gemini-3.1-pro-preview',
     keyURL: 'https://aistudio.google.com/apikey',
     imageGen: true,
+    pdfInput: true,
   },
   novelai: {
     label: 'NovelAI',

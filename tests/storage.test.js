@@ -458,7 +458,7 @@ test('importDataFolder: copies assistant chats and presets only, and skips files
     fs.writeFileSync(path.join(src, 'chats', 'Imp', 'imp.jsonl'), `${JSON.stringify({ character_name: 'Imp' })}\n`);
     fs.writeFileSync(path.join(src, 'chats', 'Assistant', 'talk.jsonl'), `${JSON.stringify({ character_name: 'Assistant', title: 'theirs' })}\n`);
     const first = await importDataFolder(src);
-    assert.deepEqual(first, { chats: 1, presets: 1, skipped: 0 });
+    assert.deepEqual(first, { chats: 1, presets: 1, uploads: 0, skipped: 0 });
     // Role-play data in the source is not brought across
     for (const gone of ['characters', 'worlds', path.join('chats', 'Imp'), path.join('user', 'personas.json')]) {
       assert.ok(!fs.existsSync(path.join(tmp, gone)), gone);
@@ -467,7 +467,7 @@ test('importDataFolder: copies assistant chats and presets only, and skips files
     const local = path.join(tmp, 'chats', 'Assistant', 'talk.jsonl');
     fs.writeFileSync(local, `${JSON.stringify({ character_name: 'Assistant', title: 'mine' })}\n`);
     const second = await importDataFolder(src);
-    assert.deepEqual(second, { chats: 0, presets: 0, skipped: 2 });
+    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 0, skipped: 2 });
     assert.equal(JSON.parse(fs.readFileSync(local, 'utf8').split('\n')[0]).title, 'mine');
     fs.rmSync(local);
     await deletePreset('imp-preset');
@@ -627,4 +627,70 @@ test('uploads: an oversized file is rejected before it is read', () => {
   fs.truncateSync(big, 26 * 1024 * 1024); // sparse — no real 26 MB on disk
   assert.throws(() => importUpload(big), /too large/i);
   fs.rmSync(big);
+});
+
+test('uploads: only provider-readable image formats count as images; PDFs read back as files to send', () => {
+  const svg = saveUploadData('drawing.svg', `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`);
+  assert.equal(svg.kind, 'text'); // sent as its markup, never as an image part
+  assert.deepEqual(readUploadData(svg.file), { kind: 'text', text: '<svg/>' });
+  const bmp = saveUploadData('scan.bmp', 'data:image/bmp;base64,Qk0=');
+  assert.equal(bmp.kind, 'file');
+  assert.deepEqual(readUploadData(bmp.file), { kind: 'file' });
+  const pdf = saveUploadData('paper.pdf', 'data:application/pdf;base64,JVBERi0=');
+  assert.equal(pdf.kind, 'file');
+  assert.deepEqual(readUploadData(pdf.file), { kind: 'pdf', dataURL: 'data:application/pdf;base64,JVBERi0=' });
+});
+
+test('importDataFolder: brings the uploads its conversations attach, and nothing else from uploads/', async () => {
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'etavern-import-uploads-'));
+  try {
+    fs.mkdirSync(path.join(src, 'chats', 'Assistant'), { recursive: true });
+    fs.mkdirSync(path.join(src, 'uploads'));
+    const attach = (file) => ({ name: 'User', is_user: true, mes: 'look', extra: { attachments: [{ file, name: file, kind: 'image' }] } });
+    fs.writeFileSync(
+      path.join(src, 'chats', 'Assistant', 'pics.jsonl'),
+      [{}, attach('kept-1.png'), attach('missing-2.png'), attach('../escape.png')].map((l) => JSON.stringify(l)).join('\n') + '\n'
+    );
+    fs.writeFileSync(path.join(src, 'uploads', 'kept-1.png'), 'image bytes');
+    fs.writeFileSync(path.join(src, 'uploads', 'unreferenced.png'), 'someone else\'s');
+    fs.writeFileSync(path.join(src, 'escape.png'), 'outside uploads');
+    const first = await importDataFolder(src);
+    assert.deepEqual(first, { chats: 1, presets: 0, uploads: 1, skipped: 0 });
+    assert.equal(fs.readFileSync(path.join(tmp, 'uploads', 'kept-1.png'), 'utf8'), 'image bytes');
+    assert.ok(!fs.existsSync(path.join(tmp, 'uploads', 'unreferenced.png')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'escape.png')));
+    // A conversation imported earlier without its files gets them on a second import
+    fs.rmSync(path.join(tmp, 'uploads', 'kept-1.png'));
+    const second = await importDataFolder(src);
+    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 1, skipped: 1 });
+    await deleteChat('Assistant', 'pics.jsonl');
+  } finally {
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+});
+
+test('chats: a damaged or missing header line does not hide the conversation', async () => {
+  const dir = path.join(tmp, 'chats', 'Headers');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'damaged.jsonl'), '{"user_name":"U","chat_met\n{"name":"A","mes":"still here"}\n');
+  const damaged = await loadChat('Headers', 'damaged.jsonl');
+  assert.deepEqual(damaged.metadata, {});
+  assert.deepEqual(damaged.messages.map((m) => m.mes), ['still here']);
+  assert.equal(damaged.badLines, 1);
+  // No header at all: the first line is a message, not metadata
+  fs.writeFileSync(path.join(dir, 'headerless.jsonl'), '{"name":"A","mes":"first"}\n{"name":"B","mes":"second"}\n');
+  const headerless = await loadChat('Headers', 'headerless.jsonl');
+  assert.deepEqual(headerless.messages.map((m) => m.mes), ['first', 'second']);
+  const listed = await listChats('Headers');
+  assert.deepEqual(listed.map((c) => c.file).sort(), ['damaged.jsonl', 'headerless.jsonl']);
+  assert.equal(listed.find((c) => c.file === 'headerless.jsonl').messageCount, 2);
+});
+
+test('search: a line that is not a message does not end the scan of its conversation', async () => {
+  const dir = path.join(tmp, 'chats', 'Oddlines');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'odd.jsonl'), '{}\nnull\n"text"\n{"name":"A","mes":42}\n{"name":"A","mes":"oddline-needle here"}\n');
+  const hits = await searchChats('oddline-needle', 'Oddlines');
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].index, 3);
 });

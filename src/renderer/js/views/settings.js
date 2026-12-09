@@ -28,6 +28,7 @@ import {
 import { sliderRow, checkboxRow, textRow, textareaRow, selectRow, combobox, iconBtn, fieldId } from '../components.js';
 import { t, LOCALES, LOCALE_LABELS } from '../../../shared/i18n.js';
 import { signInControl } from '../openrouterSignIn.js';
+import { icon } from '../icons.js';
 import { NOVELAI_SIZES, NOVELAI_SAMPLERS, NOVELAI_DEFAULTS, NOVELAI_STEPS, NOVELAI_SCALE } from '../../../shared/providers.js';
 
 let cb = {}; // { applyAppearance, reloadAll, renderSidebar }
@@ -359,7 +360,7 @@ function renderAPI() {
       testResult.style.color = 'var(--ok)';
       devLog('INFO', t('settings.devlogTestOK', { ms: result.latencyMs }));
     } catch (err) {
-      testResult.textContent = `✗ ${err.message}`;
+      testResult.textContent = err.message;
       testResult.style.color = 'var(--danger)';
       devLog('ERR', t('settings.devlogTestFailed', { msg: err.message }));
     }
@@ -706,7 +707,7 @@ function renderGeneral() {
 }
 
 // ---------------------------------------------------------------------------
-// Appearance: UI theme/scale/font, then the chat text colors
+// Appearance: UI theme/scale/font and the chat text size
 
 function renderAppearance() {
   const s = state.settings;
@@ -750,6 +751,17 @@ function renderAppearance() {
       },
       hint: t('settings.appFontSizeHint'),
     }),
+    sliderRow(t('settings.chatFontSize'), {
+      min: 11,
+      max: 20,
+      step: 1,
+      get: () => style.fontSize,
+      set: (v) => {
+        style.fontSize = v;
+        scheduleSettingsSave();
+        cb.applyAppearance?.();
+      },
+    }),
     selectRow(t('settings.appFont'), {
       options: [
         ['system', t('settings.fontSystem')],
@@ -777,59 +789,6 @@ function renderAppearance() {
     })
   );
 
-  const preview = el('div', {
-    class: 'card msg-content',
-    style: { fontSize: 'var(--chat-font-size)', lineHeight: 1.55 },
-  });
-  const updatePreview = () => {
-    clear(preview);
-    const quote = el('span', { class: 'md-quote' }, t('settings.previewDialogue'));
-    const action = el('em', { class: 'md-action' }, t('settings.previewAction'));
-    preview.append(quote, t('settings.previewSaid'), action, t('settings.previewNarrative'));
-  };
-  updatePreview();
-
-  const colorRow = (label, key) => {
-    const input = el('input', { type: 'color', value: style[key] });
-    input.addEventListener('input', () => {
-      style[key] = input.value;
-      scheduleSettingsSave();
-      cb.applyAppearance?.();
-      updatePreview();
-    });
-    return el('div', { class: 'form-inline', style: { marginBottom: '10px', justifyContent: 'space-between', maxWidth: '320px' } },
-      el('label', { style: { margin: 0 } }, label), input);
-  };
-
-  root.append(
-    el('h3', {}, t('settings.chatStyling')),
-    el('p', { class: 'hint', style: { marginBottom: '14px' } }, t('settings.chatStylingHint')),
-    colorRow(t('settings.dialogueColor'), 'quoteColor'),
-    colorRow(t('settings.actionColor'), 'actionColor'),
-    colorRow(t('settings.narrativeColor'), 'narrativeColor'),
-    sliderRow(t('settings.chatFontSize'), {
-      min: 11,
-      max: 20,
-      step: 1,
-      get: () => style.fontSize,
-      set: (v) => {
-        style.fontSize = v;
-        scheduleSettingsSave();
-        cb.applyAppearance?.();
-      },
-    }),
-    el('h3', {}, t('settings.preview')),
-    preview,
-    el('button', {
-      class: 'btn',
-      onclick: () => {
-        Object.assign(style, { quoteColor: '#e8b75f', actionColor: '#a89bd4', narrativeColor: '#d8d8e0', fontSize: 14 });
-        scheduleSettingsSave();
-        cb.applyAppearance?.();
-        renderSettings();
-      },
-    }, t('settings.resetChatStyle'))
-  );
   return root;
 }
 
@@ -1086,7 +1045,7 @@ function renderPresets() {
               toast(t('common.exportFailed', { msg: err.message }), 'error');
             }
           },
-        }, '⬆'),
+        }, icon('export')),
         preset.name !== 'Default'
           ? iconBtn({
               class: 'btn-icon',
@@ -1112,7 +1071,7 @@ function renderPresets() {
                 }
                 refreshIfVisible();
               },
-            }, '🗑')
+            }, icon('trash'))
           : null
       )
     );
@@ -1144,7 +1103,11 @@ function renderData() {
         if (!dir) return;
         try {
           const copied = await window.tavern.misc.importDataFolder(dir);
-          toast(t('settings.dataImported', { chats: copied.chats, presets: copied.presets }), 'ok');
+          toast(
+            t('settings.dataImported', { chats: copied.chats, presets: copied.presets }) +
+              (copied.skipped ? t('settings.dataImportedSkipped', { count: copied.skipped }) : ''),
+            'ok'
+          );
           await cb.reloadAll?.();
           refreshIfVisible();
         } catch (err) {

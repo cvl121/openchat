@@ -52,7 +52,8 @@ export function applyNativeTheme(theme) {
   nativeTheme.themeSource = theme === 'light' || theme === 'dark' ? theme : 'system';
 }
 
-export function registerIPC() {
+/** `fetchImpl` (main.js: the proxy-aware fetch) serves the update check and the sign-in key exchange. */
+export function registerIPC({ fetchImpl = fetch } = {}) {
   // Settings
   ipcMain.handle('settings:load', wrap(() => storage.loadSettings()));
   ipcMain.handle('settings:save', wrap((settings) => {
@@ -288,7 +289,7 @@ export function registerIPC() {
   // authorization URL is built in the main process, never taken from the
   // renderer.
   ipcMain.handle('openrouter:signIn', wrap(async () => {
-    const key = await openrouterAuth.signIn({ openExternal: (url) => shell.openExternal(url) });
+    const key = await openrouterAuth.signIn({ openExternal: (url) => shell.openExternal(url), fetchImpl });
     // The user is in their browser at this point: bring the app back
     const win = BrowserWindow.getAllWindows()[0];
     if (win) {
@@ -306,7 +307,7 @@ export function registerIPC() {
 
   // Manual update check (Settings → General). Deliberately ignores the
   // skipped version — an explicit check should always report what's newest.
-  ipcMain.handle('updates:check', wrap(() => checkForUpdate({ currentVersion: app.getVersion() })));
+  ipcMain.handle('updates:check', wrap(() => checkForUpdate({ currentVersion: app.getVersion(), fetchImpl })));
 
   // In-app update: download streams `updates:progress` percentages, install
   // quits and applies. `supported` is false when running unpackaged or from

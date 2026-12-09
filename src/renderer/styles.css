@@ -26,9 +26,7 @@
   --mark-text: light-dark(#16161f, #000000);
   --ok: #5fb878;
   --user-bubble: light-dark(#f0f0f4, #2a2a35);
-  --quote-color: light-dark(#a86d10, #e8b75f);
-  --action-color: light-dark(#6a5aac, #a89bd4);
-  --narrative-color: light-dark(#3a3a46, #d8d8e0);
+  --chat-text: light-dark(#3a3a46, #d8d8e0);
   --chat-font-size: 14px;
   --radius: 10px;
   --sidebar-width: 280px;
@@ -412,12 +410,10 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
 .msg-content {
   font-size: var(--chat-font-size);
   line-height: 1.55;
-  color: var(--narrative-color);
+  color: var(--chat-text);
   word-wrap: break-word;
 }
 .msg-content p + p { margin-top: 8px; }
-.msg-content .md-quote { color: var(--quote-color); }
-.msg-content .md-action { color: var(--action-color); font-style: italic; }
 .msg-content em { font-style: italic; }
 .msg-content code {
   background: var(--bg-input);
@@ -682,7 +678,7 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   z-index: 200;
   max-width: calc(70 * var(--vw));
 }
-#toast.visible { opacity: 1; transform: translate(-50%, 0); }
+#toast.visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
 #toast.toast-error { border-color: var(--danger); color: var(--danger); }
 #toast.toast-ok { border-color: var(--ok); }
 
@@ -704,10 +700,11 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   max-width: calc(90 * var(--vw));
 }
 .update-banner-close {
+  display: inline-flex;
+  align-items: center;
   background: none;
   border: none;
   color: var(--text-dim);
-  font-size: 16px;
   cursor: pointer;
   padding: 0 2px;
 }

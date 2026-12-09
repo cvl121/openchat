@@ -60,10 +60,16 @@ function renderInline(text) {
   out = out.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
   // *"quoted dialogue in asterisks"* → italic dialogue (SillyTavern convention)
   out = out.replace(/\*("[^"*\n]+")\*/g, "<em class='md-quote'>$1</em>");
-  // Bold
-  out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-  // Italic single-asterisk = action/emote text
-  out = out.replace(/\*([^*\n]+)\*/g, "<em class='md-action'>$1</em>");
+  // Bold. The text may hold single asterisks (an *emphasis* inside the bold),
+  // which the italic pass below then picks up. Like CommonMark, a delimiter
+  // only opens before a non-space and only closes after one, so "2 * 3 * 4"
+  // and "a ** b" stay as typed.
+  out = out.replace(/\*\*(?![\s*])((?:[^*\n]|\*(?!\*))+?)(?<!\s)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/(?<!\w)__(?![\s_])([^_\n]+?)(?<!\s)__(?!\w)/g, '<strong>$1</strong>');
+  // Italic single-asterisk = action/emote text. Underscores only count at
+  // word edges, so snake_case names are left alone.
+  out = out.replace(/\*(?![\s*])([^*\n]+?)(?<![\s*])\*/g, "<em class='md-action'>$1</em>");
+  out = out.replace(/(?<!\w)_(?![\s_])([^_\n]+?)(?<!\s)_(?!\w)/g, "<em class='md-action'>$1</em>");
   // Plain quoted text = dialogue (single-quoted attrs so this regex can't match them)
   out = out.replace(/"([^"\n]*[^"\s][^"\n]*)"/g, '<span class=\'md-quote\'>"$1"</span>');
   // CJK dialogue quoting: 「…」/『…』 (Japanese) and “…” (Chinese/curly)
@@ -215,6 +221,7 @@ export function renderMarkdown(raw) {
   let inCode = false;
   let codeLines = [];
   let codeLang = '';
+  let codeIndent = 0; // indentation of the opening fence, removed from each code line
   let listStack = []; // [{type: 'ul'|'ol', indent}]
   let paragraph = [];
 
@@ -262,12 +269,16 @@ export function renderMarkdown(raw) {
         flushList();
         flushQuote();
         codeLang = line.trim().slice(3).trim();
+        // A fence indented under a list item: its code is indented with it
+        codeIndent = line.length - line.trimStart().length;
         inCode = true;
       }
       continue;
     }
     if (inCode) {
-      codeLines.push(line);
+      let strip = 0;
+      while (strip < codeIndent && (line[strip] === ' ' || line[strip] === '\t')) strip++;
+      codeLines.push(line.slice(strip));
       continue;
     }
 
@@ -304,7 +315,7 @@ export function renderMarkdown(raw) {
 
     const heading = trimmed.match(/^(#{1,6})\s+(.*)$/);
     const bullet = line.match(/^(\s*)[-*+]\s+(.*)$/);
-    const ordered = line.match(/^(\s*)\d+[.)]\s+(.*)$/);
+    const ordered = line.match(/^(\s*)(\d{1,9})[.)]\s+(.*)$/);
 
     if (heading) {
       flushParagraph();
@@ -321,21 +332,38 @@ export function renderMarkdown(raw) {
       quoteLines.push(trimmed.replace(/^&gt;\s?/, ''));
     } else if (bullet || ordered) {
       flushParagraph();
-      const [, spaces, content] = bullet ?? ordered;
+      const spaces = (bullet ?? ordered)[1];
+      const content = bullet ? bullet[2] : ordered[3];
       const type = bullet ? 'ul' : 'ol';
       const indent = spaces.length;
       flushList(indent);
       const top = listStack[listStack.length - 1];
-      if (!top || indent > top.indent) {
-        html.push(`<${type}>`);
+      // A blank line or a code block ends the list (block state never
+      // crosses a blank line: see streamSplit.js), so the items after it
+      // open a new one. It carries the number it was written with, or every
+      // such list would count from 1 again: "1. 1. 1." for a list whose
+      // items are separated by blank lines.
+      const open = () => {
+        const first = ordered ? Number(ordered[2]) : 1;
+        html.push(first === 1 ? `<${type}>` : `<${type} start='${first}'>`);
         listStack.push({ type, indent });
+      };
+      if (!top || indent > top.indent) {
+        open();
       } else if (top.type !== type) {
         html.push(`</${top.type}>`);
         listStack.pop();
-        html.push(`<${type}>`);
-        listStack.push({ type, indent });
+        open();
       }
       html.push(`<li>${renderInline(content)}</li>`);
+    } else if (
+      listStack.length &&
+      line.length - line.trimStart().length > listStack[listStack.length - 1].indent &&
+      html[html.length - 1].endsWith('</li>')
+    ) {
+      // Indented text right under a list item is the rest of that item
+      const last = html.length - 1;
+      html[last] = `${html[last].slice(0, -'</li>'.length)}<br>${renderInline(trimmed)}</li>`;
     } else {
       flushList();
       paragraph.push(line);
