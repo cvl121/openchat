@@ -34,15 +34,18 @@ export const DEFAULT_CHAT_SYSTEM_PROMPT =
 
 // Structured sections survive repeated re-folding far better than free prose:
 // each compression pass rewrites the summary, and prose drifts while labeled
-// facts mostly carry over verbatim. Section names also give the lore keyword
-// scan stable text to match against.
+// facts mostly carry over verbatim. The sections are those of a working
+// conversation with an assistant: what is being done, what was settled, what
+// was produced, and what is still open.
 export const DEFAULT_COMPRESSION_PROMPT =
-  'Compress the conversation into a structured brief for continuing it seamlessly. Use exactly these sections:\n' +
-  'FACTS: established facts about the world and story, one per line.\n' +
-  'CHARACTERS: each named character or person — current state, goals, and relationships.\n' +
-  'THREADS: unresolved plot threads, promises, plans, and open questions.\n' +
-  'SCENE: where the latest messages left off — location, time, who is present, what is happening.\n' +
-  'Carry forward every name, decision, and emotional beat needed for continuity. ' +
+  'Compress the conversation into a structured brief so that it can continue seamlessly. Use exactly these sections:\n' +
+  'GOAL: what the user is working on or trying to find out, and any background they gave about themselves.\n' +
+  'FACTS: established facts, decisions, preferences, and constraints, one per line.\n' +
+  'WORK: code, text, or other results produced so far, with their current state. ' +
+  'Keep exact names, identifiers, numbers, commands, file paths, and URLs.\n' +
+  'OPEN: unanswered questions, pending tasks, and agreed next steps.\n' +
+  'LATEST: what the most recent messages were about.\n' +
+  'Leave out a section that has nothing to say. ' +
   'When folding in an existing summary, keep its still-relevant lines and update the rest. ' +
   'No commentary outside the sections. Keep it under 350 words.';
 

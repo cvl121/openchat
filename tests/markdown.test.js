@@ -183,3 +183,32 @@ test('NUL characters in the text cannot spoof an inline placeholder', () => {
   assert.equal(html, '<p>a 0 b <code>real</code></p>');
   assert.doesNotMatch(renderMarkdown('[x](https://a.example/\x000\x00) `c`'), /\x00/);
 });
+
+test('numbered lists keep their numbers across blank lines and code blocks', () => {
+  // Each item separated by a blank line is its own list: it must not restart at 1
+  const loose = renderMarkdown('1. first\n\n2. second\n\n3. third');
+  assert.match(loose, /<ol>\n<li>first<\/li>/);
+  assert.match(loose, /<ol start='2'>\n<li>second<\/li>/);
+  assert.match(loose, /<ol start='3'>\n<li>third<\/li>/);
+  // A code block under a step, then the next step
+  const steps = renderMarkdown('1. Install:\n   ```bash\n   npm i\n     --save\n   ```\n2. Run it');
+  assert.match(steps, /<ol start='2'>\n<li>Run it<\/li>/);
+  // ...and the code loses the indentation it only had to sit under the item
+  assert.match(steps, /<code class='md-lang-bash'>npm i\n {2}--save<\/code>/);
+  assert.match(renderMarkdown('3. three\n4. four'), /<ol start='3'>\n<li>three<\/li>\n<li>four<\/li>\n<\/ol>/);
+  // Indented text under an item belongs to it
+  assert.equal(renderMarkdown('1. Step one\n   more of it\n2. Step two'), '<ol>\n<li>Step one<br>more of it</li>\n<li>Step two</li>\n</ol>');
+});
+
+test('emphasis: nesting, underscores, and asterisks that are not emphasis', () => {
+  assert.equal(
+    renderMarkdown('**bold with *em* inside**'),
+    "<p><strong>bold with <em class='md-action'>em</em> inside</strong></p>"
+  );
+  assert.equal(renderMarkdown('area = 2 * 3 * 4'), '<p>area = 2 * 3 * 4</p>');
+  assert.equal(renderMarkdown('a ** b ** c'), '<p>a ** b ** c</p>');
+  assert.match(renderMarkdown('this is _italic_ and __bold__'), /<em class='md-action'>italic<\/em> and <strong>bold<\/strong>/);
+  // Underscores inside words are part of the name
+  assert.equal(renderMarkdown('call my_var_name and other_thing_'), '<p>call my_var_name and other_thing_</p>');
+  assert.match(renderMarkdown('***both***'), /<em class='md-action'><strong>both<\/strong><\/em>/);
+});

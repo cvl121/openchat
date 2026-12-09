@@ -156,7 +156,10 @@ function writeFileAtomic(filePath, data) {
 // Settings
 
 export const DEFAULT_GENERATION_PARAMS = {
-  max_tokens: 2048,
+  // Reasoning models spend part of this thinking before the reply starts; a
+  // smaller default cut ordinary answers off mid-sentence. Still within the
+  // output limit of every model in the fallback lists.
+  max_tokens: 4096,
   context_size: 16384,
   // Match the selected model's advertised max context when the provider
   // reports one; context_size is the fallback for models that don't.
@@ -203,12 +206,9 @@ export const DEFAULT_SETTINGS = {
   baseURLs: {}, // per-provider base URL overrides (advanced)
   generationParams: { ...DEFAULT_GENERATION_PARAMS },
   activePresetName: 'Default',
-  chatStyle: {
-    quoteColor: '#e8b75f',
-    actionColor: '#a89bd4',
-    narrativeColor: '#d8d8e0',
-    fontSize: 14,
-  },
+  // Chat text size (px). Settings saved before the role-play split may also
+  // carry quote/action/narrative colours here; they are no longer used.
+  chatStyle: { fontSize: 14 },
   sendOnEnter: true,
   textButtons: false, // short text labels instead of emoji/glyph icon buttons
   unreadConversations: {}, // "CharName/chatfile.jsonl" -> true (reply finished while backgrounded)
@@ -419,9 +419,22 @@ parentPort.on('message', ({ id, op, args }) => {
     let result = null;
     if (op === 'load') {
       const lines = fs.readFileSync(args.path, 'utf8').split('\\n').filter((l) => l.trim());
-      const metadata = lines.length ? JSON.parse(lines[0]) : {};
+      // The first line is the header. A damaged one must not take the
+      // conversation with it (the file would then fail to open and drop out
+      // of the list for good), and a file with no header at all starts
+      // straight with a message.
+      let metadata = {};
       const messages = [];
       let badLines = 0;
+      if (lines.length) {
+        try {
+          const head = JSON.parse(lines[0]);
+          if (head && typeof head === 'object' && !Array.isArray(head)) {
+            if (typeof head.mes === 'string') messages.push(head);
+            else metadata = head;
+          } else badLines++;
+        } catch { badLines++; }
+      }
       for (const line of lines.slice(1)) {
         try { messages.push(JSON.parse(line)); } catch { badLines++; }
       }
@@ -454,7 +467,19 @@ parentPort.on('message', ({ id, op, args }) => {
         }
         start = end + 1;
       }
-      const metadata = first ? JSON.parse(buf.toString('utf8', first[0], first[1])) : {};
+      // Same tolerance as 'load': an unreadable header is an empty one
+      let metadata = {};
+      let headerless = false;
+      if (first) {
+        try {
+          const head = JSON.parse(buf.toString('utf8', first[0], first[1]));
+          if (head && typeof head === 'object' && !Array.isArray(head)) {
+            if (typeof head.mes === 'string') headerless = true;
+            else metadata = head;
+          }
+        } catch {}
+      }
+      if (headerless) count++;
       let preview = '';
       if (count > 1) {
         // Only the head travels back; the caller truncates by code point
@@ -741,7 +766,11 @@ export async function searchChats(query, characterName) {
         const { metadata, messages } = await loadChat(dir, file);
         for (let index = 0; index < messages.length; index++) {
           const m = messages[index];
-          if (foldText(m.mes ?? '').includes(q)) {
+          // A line that is not a message (null, a bare string, no text) is
+          // skipped on its own: throwing here would end the scan of this
+          // conversation and hide every later hit in it
+          if (!m || typeof m.mes !== 'string') continue;
+          if (foldText(m.mes).includes(q)) {
             results.push({
               characterName: metadata.character_name ?? dir,
               // The directory the chat lives in. The header name above can be
@@ -864,7 +893,8 @@ const UPLOAD_MIMES = {
   html: 'text/html', css: 'text/css', js: 'text/javascript', ts: 'text/typescript', py: 'text/x-python',
   pdf: 'application/pdf',
 };
-const TEXT_KINDS = new Set(['txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py']);
+// SVG is markup: a model reads its source, and no provider takes it as an image
+const TEXT_KINDS = new Set(['txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py', 'svg']);
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 function uploadsDir() {
@@ -872,8 +902,10 @@ function uploadsDir() {
 }
 
 function uploadKind(ext) {
-  const mime = UPLOAD_MIMES[ext] ?? 'application/octet-stream';
-  if (mime.startsWith('image/')) return 'image';
+  // Only the formats providers accept as image input (IMAGE_MIME). An SVG
+  // or BMP sent as an image is refused with a 400, and because attachments
+  // are resent with the history, so is every later turn of that chat.
+  if (IMAGE_MIME[ext]) return 'image';
   if (TEXT_KINDS.has(ext)) return 'text';
   return 'file';
 }
@@ -917,7 +949,7 @@ export function exportUpload(file, destPath) {
   return true;
 }
 
-/** Read an upload back for prompt building: images → dataURL, text → text. */
+/** Read an upload back for prompt building: images and PDFs → dataURL, text → text. */
 export function readUploadData(file) {
   const full = safeChild(uploadsDir(), sanitizeFilename(file));
   const ext = (path.extname(file).slice(1) || 'bin').toLowerCase();
@@ -927,6 +959,8 @@ export function readUploadData(file) {
     return { kind, dataURL: `data:${UPLOAD_MIMES[ext]};base64,${buffer.toString('base64')}` };
   }
   if (kind === 'text') return { kind, text: buffer.toString('utf8') };
+  // Sent as a file to providers that read PDFs (PROVIDERS[id].pdfInput)
+  if (ext === 'pdf') return { kind: 'pdf', dataURL: `data:application/pdf;base64,${buffer.toString('base64')}` };
   return { kind };
 }
 
@@ -1029,15 +1063,40 @@ export function exportPreset(name, destPath) {
 // ---------------------------------------------------------------------------
 // Data folder import
 
+/** Upload file names the conversations in `chatDir` attach (extra.attachments[].file). */
+async function referencedUploads(chatDir) {
+  const names = new Set();
+  for (const entry of fs.readdirSync(chatDir, { withFileTypes: true })) {
+    if (entry.name.startsWith('.') || !entry.isFile() || !entry.name.toLowerCase().endsWith('.jsonl')) continue;
+    let text;
+    try {
+      text = await fs.promises.readFile(path.join(chatDir, entry.name), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.includes('"attachments"')) continue; // most lines carry none
+      try {
+        for (const a of JSON.parse(line)?.extra?.attachments ?? []) {
+          if (typeof a?.file === 'string' && a.file) names.add(a.file);
+        }
+      } catch {}
+    }
+  }
+  return names;
+}
+
 /**
  * Copy conversations and presets from another data directory with the same
- * layout. Only chats/Assistant/*.jsonl and presets/*.json are read; whatever
- * else the folder holds is not this app's. Files that already exist locally
- * are left untouched (the local copy may be newer) and counted in `skipped`.
- * Returns { chats, presets, skipped }.
+ * layout, along with the uploads (attachments, generated images) those
+ * conversations point at. Only chats/Assistant/*.jsonl, presets/*.json and
+ * the named files under uploads/ are read; whatever else the folder holds is
+ * not this app's. Files that already exist locally are left untouched (the
+ * local copy may be newer); conversations and presets among them are counted
+ * in `skipped`. Returns { chats, presets, uploads, skipped }.
  */
 export async function importDataFolder(sourceDir) {
-  const copied = { chats: 0, presets: 0, skipped: 0 };
+  const copied = { chats: 0, presets: 0, uploads: 0, skipped: 0 };
   // Asynchronous copies: a synchronous loop over many files would freeze the
   // window and stall in-flight streams for as long as it runs.
   const copyDir = async (src, dest, filterExt, counterKey) => {
@@ -1055,7 +1114,24 @@ export async function importDataFolder(sourceDir) {
       }
     }
   };
-  await copyDir(path.join(sourceDir, 'chats', ASSISTANT_NAME), chatsDirFor(ASSISTANT_NAME), '.jsonl', 'chats');
+  const sourceChats = path.join(sourceDir, 'chats', ASSISTANT_NAME);
+  await copyDir(sourceChats, chatsDirFor(ASSISTANT_NAME), '.jsonl', 'chats');
   await copyDir(path.join(sourceDir, 'presets'), presetsDir(), '.json', 'presets');
+  // Uploads of every conversation in the source, including the ones skipped
+  // above: an earlier import may have brought the conversation without its
+  // files. Best effort: a missing or unreadable upload leaves a broken image
+  // in one message, which is no reason to fail the import.
+  const sourceUploads = path.join(sourceDir, 'uploads');
+  if (fs.existsSync(sourceChats) && fs.existsSync(sourceUploads)) {
+    for (const name of await referencedUploads(sourceChats)) {
+      if (name !== path.basename(name)) continue; // uploads are a flat folder
+      try {
+        const from = safeChild(sourceUploads, name);
+        if (!(await fs.promises.lstat(from)).isFile()) continue;
+        await fs.promises.copyFile(from, safeChild(uploadsDir(), name), fs.constants.COPYFILE_EXCL);
+        copied.uploads++;
+      } catch {}
+    }
+  }
   return copied;
 }

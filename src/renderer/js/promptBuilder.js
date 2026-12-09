@@ -26,9 +26,22 @@ const LORE_BUDGET_FRACTION = 0.25;
 // counting them as zero lets multimodal prompts overflow the window.
 export const IMAGE_TOKENS = 1000;
 
-/** Prompt cost of one message: text plus any attached images. */
+/**
+ * Rough prompt cost of an attached PDF. Providers bill each page as its text
+ * plus a picture of it; without parsing the file its size is the only handle
+ * on the page count (about 26,000 tokens per megabyte, never under one page).
+ */
+export function pdfTokens(dataURL) {
+  return Math.max(1500, Math.round((String(dataURL ?? '').length * 0.75) / 40));
+}
+
+/** Prompt cost of one message: text plus any attached images and PDFs. */
 function tokensOf(m) {
-  return estimateTokens(m.content) + (m.images?.length ?? 0) * IMAGE_TOKENS;
+  return (
+    estimateTokens(m.content) +
+    (m.images?.length ?? 0) * IMAGE_TOKENS +
+    (m.files ?? []).reduce((sum, f) => sum + pdfTokens(f.dataURL), 0)
+  );
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -122,6 +135,9 @@ export function buildMessages({
   // it has to stay the final turn (a prefill), so the reminder, post-history
   // instructions and a depth-0 author's note go in front of it instead.
   continuation = false,
+  // The provider reads PDFs: attached ones go along as files. Without it the
+  // model is only told the file's name.
+  pdfInput = false,
   stats = {},
 }) {
   const charName = character.name;
@@ -252,10 +268,13 @@ export function buildMessages({
     if (message.is_system) continue;
     let content = historyVars(message.mes);
     // Resolved attachments (see chat.js): images ride along as data URLs for
-    // multimodal providers; text files are inlined; other files by name only.
+    // multimodal providers; text files are inlined; PDFs ride along as files
+    // where the provider reads them; other files by name only.
     const images = [];
+    const files = [];
     for (const a of message._attachments ?? []) {
       if (a.kind === 'image' && a.dataURL) images.push(a.dataURL);
+      else if (a.kind === 'pdf' && a.dataURL && pdfInput) files.push({ name: a.name, dataURL: a.dataURL });
       else if (a.kind === 'text' && a.text != null) content += `\n\n[Attached file: ${a.name}]\n${a.text}`;
       else content += `\n\n[Attached file: ${a.name}]`;
     }
@@ -263,11 +282,12 @@ export function buildMessages({
     // placeholder token). Resending it teaches the next model to answer the
     // same way — drop it from the prompt.
     if (!images.length && isImagePlaceholder(content)) continue;
-    if (content || images.length) {
+    if (content || images.length || files.length) {
       history.push({
         role: message.is_user ? 'user' : 'assistant',
         content,
         ...(images.length ? { images } : {}),
+        ...(files.length ? { files } : {}),
       });
     }
   }

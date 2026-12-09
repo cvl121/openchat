@@ -1,7 +1,7 @@
 // Chat view: message list, streaming generation, swipes, editing, history,
 // search, and export.
 
-import { el, clear, uuid, nowISO, formatTime, toast, modal, confirmDialog, escapeHtml, formatUSD, formatModelPricing, estimateTokens, uiZoom, IS_MAC } from '../util.js';
+import { el, clear, uuid, nowISO, formatTime, toast, modal, confirmDialog, escapeHtml, formatUSD, formatModelPricing, estimateTokens, stripMarkdown, uiZoom, IS_MAC } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
 import { stableBoundary } from '../streamSplit.js';
 import { buildMessages, summaryAfterRemoval } from '../promptBuilder.js';
@@ -419,9 +419,12 @@ export function initChat(callbacks) {
     }
     setNotice(run.charName, run.file, { finishReason: finishReason ?? null });
     // A reasoning model that hit max-tokens with no visible reply spent the
-    // whole budget thinking — the message keeps its thinking block for this
-    // session, but this notice explains what happened and how to fix it.
-    if (LENGTH_REASONS.has(finishReason) && !run.msg?.mes.trim() && reasoningText.get(run.msg)) {
+    // whole budget thinking — this notice explains what happened and how to
+    // fix it. Not conditional on thinking text having arrived: Claude and
+    // others think without streaming any of it, and the empty reply is then
+    // the only sign.
+    const producedImages = (run.msg?.extra?.attachments?.length ?? 0) > (run.baseAttachments ?? 0);
+    if (LENGTH_REASONS.has(finishReason) && run.msg && !run.msg.mes.trim() && !producedImages) {
       setNotice(run.charName, run.file, { error: t('chat.thinkingExhausted') });
     }
     if (LENGTH_REASONS.has(finishReason)) {
@@ -666,7 +669,7 @@ async function maybeAutoTitle(run) {
   if (chat.metadata.title && chat.metadata.title !== placeholder) return;
   const config = apiConfig(chat.metadata.model);
   if (PROVIDERS[config.provider].requiresKey && !config.apiKey) return;
-  config.params.max_tokens = 24;
+  oneShotParams(config, 1024);
   const transcript = chat.messages
     .map((m) => `${m.is_user ? 'User' : 'Assistant'}: ${m.mes.slice(0, 500)}`)
     .join('\n');
@@ -675,17 +678,24 @@ async function maybeAutoTitle(run) {
       await completeFor(
         convKey(run.charName, run.file),
         [
+          // The conversation goes in tags and the language rule is spelled
+          // out: handed a bare transcript and "the conversation's own
+          // language", models answered an English chat with a Spanish title,
+          // or took the transcript for the chat and wrote its next reply.
           {
             role: 'system',
             content:
-              "Write a title of at most six words for this conversation, in the conversation's own language. Reply with only the title — no quotes, no trailing punctuation.",
+              'You write titles for conversations. The user message holds one conversation inside <conversation> tags. ' +
+              'Reply with a title for it of at most six words, written in the language the conversation itself is in ' +
+              '(an English conversation gets an English title). Reply with the title only: no quotes, no trailing punctuation.',
           },
-          { role: 'user', content: transcript },
+          { role: 'user', content: `<conversation>\n${transcript}\n</conversation>` },
         ],
         config
       )
     )
       ?.trim()
+      .split('\n')[0] // a title is one line, whatever else came back
       .replace(/^["'“]+|["'”]+$/g, '');
     if (!text) return;
     if (isDeleted(run.charName, run.file)) return;
@@ -699,6 +709,19 @@ async function maybeAutoTitle(run) {
     if (err.cancelled) return; // its conversation was deleted
     devLog('INFO', `auto-title skipped: ${err.message}`); // placeholder title remains
   }
+}
+
+/**
+ * Generation parameters for a background one-shot (a title, a summary). The
+ * cap is far above what the answer needs: on a reasoning model thinking is
+ * billed against it first, and a cap sized for the answer alone (24 tokens
+ * for a title) comes back empty. The answer itself stays as short as the
+ * prompt asks, so the cap costs nothing. A raised reasoning effort is not
+ * carried over: it would spend the chat's thinking budget on a title.
+ */
+function oneShotParams(config, maxTokens) {
+  config.params.max_tokens = maxTokens;
+  if (config.params.reasoning_effort !== 'none') config.params.reasoning_effort = 'auto';
 }
 
 // One-shot completions working for a conversation in the background (its
@@ -804,10 +827,11 @@ async function maybeCompressChat(chat, charName) {
         role: 'user',
         content:
           (prior ? `Existing summary of even earlier messages (fold it into the new summary):\n${prior}\n\n` : '') +
-          `Conversation to summarize:\n\n${transcript}`,
+          // In tags, so it reads as material to summarize and not as a chat to continue
+          `Conversation to summarize:\n\n<conversation>\n${transcript}\n</conversation>`,
       },
     ];
-    config.params.max_tokens = Math.min(1024, config.params.max_tokens || 1024);
+    oneShotParams(config, 2048);
     devLog('INFO', `compressing ${slice.length}/${end - start} older messages (${overTokenBudget ? `~${backlogTokens}-token backlog > ${Math.round(COMPRESS_CONTEXT_FRACTION * 100)}% of ${contextSize}-token context` : `threshold ${threshold}`})…`);
     const text = (await completeFor(convKey(charName, chat.file), request, config))?.trim();
     if (!text) return;
@@ -992,14 +1016,33 @@ export async function selectConversation(file) {
   await loadChat(file, token, ASSISTANT_CHARACTER);
 }
 
+/**
+ * Delete a conversation's file and everything held in memory for it.
+ * Resolves to whether the file is gone. When the delete fails the
+ * conversation is still on disk and has to stay writable: left marked as
+ * deleted, every message sent in it from then on would be dropped without a
+ * word (see saveChat).
+ */
+async function removeConversation(charName, file) {
+  forgetChat(charName, file);
+  try {
+    await window.tavern.chats.delete(charName, file);
+    return true;
+  } catch (err) {
+    deletedChats.delete(convKey(charName, file));
+    devLog('ERR', `could not delete chat ${file}: ${err.message}`);
+    toast(t('common.deleteFailed', { msg: err.message }), 'error');
+    return false;
+  }
+}
+
 export async function deleteConversation(file) {
-  forgetChat(ASSISTANT_NAME, file);
+  if (!(await removeConversation(ASSISTANT_NAME, file))) return;
   const pins = state.settings.pinnedConversations;
   if (pins?.includes(file)) {
     state.settings.pinnedConversations = pins.filter((f) => f !== file);
     scheduleSettingsSave();
   }
-  await window.tavern.chats.delete(ASSISTANT_NAME, file);
   await refreshConversations();
   // Move on only if the deleted conversation is STILL the one on screen —
   // the user may have opened another (or another character) meanwhile
@@ -1740,10 +1783,6 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
       });
     });
   }
-  content.addEventListener('dblclick', () => {
-    if (!msg.__streaming && !isCurrentChatGenerating()) editMessage(msg, index);
-  });
-
   const isLastAssistant = !isUser && index === lastAssistant;
   const actions = el(
     'div',
@@ -1850,11 +1889,15 @@ const attachFilters = () => [
   { name: t('chat.filterAll'), extensions: ['*'] },
 ];
 
-/** Attachments the model can't read (PDF etc.) are sent as a filename mention only — say so. */
+/**
+ * Attachments the model can't read are sent as a filename mention only — say
+ * so. A PDF is readable when the conversation's provider takes PDF input.
+ */
 function warnUnreadableAttachment(attachment) {
-  if (attachment?.kind === 'file') {
-    toast(t('chat.unreadableAttachment', { name: attachment.name }));
-  }
+  if (attachment?.kind !== 'file') return;
+  const provider = apiConfig(state.currentChat?.metadata?.model).provider;
+  if (attachment.mime === 'application/pdf' && PROVIDERS[provider]?.pdfInput) return;
+  toast(t('chat.unreadableAttachment', { name: attachment.name }));
 }
 
 async function attachFiles() {
@@ -2000,6 +2043,11 @@ const PENDING_PAINT_MS = 150;
 // Models whose pricing was looked up but not found this session, so an
 // unpriced model (custom server) doesn't refetch the list on every send
 const pricingChecked = new Set(); // "provider|model"
+// Models whose context size was asked for this session. A cached 0 ("the
+// provider reports none") is asked about once more per session: it may date
+// from a version that could not read the size for this provider, and left
+// alone it pins a 200,000-token model to the small manual context size.
+const contextChecked = new Set(); // "provider|model"
 
 /**
  * Effective context size for this request. Auto mode uses the model's
@@ -2013,7 +2061,7 @@ async function resolveContextSize(config) {
   const p = config.params;
   const key = `${config.provider}|${config.model}`;
   let known = knownModelContext(config.provider, config.model);
-  const needContext = p.context_size_auto && known === undefined;
+  const needContext = p.context_size_auto && (known === undefined || (known === 0 && !contextChecked.has(key)));
   const needPricing =
     state.settings.showCostEstimates &&
     !knownModelPricing(config.provider, config.model) &&
@@ -2026,6 +2074,7 @@ async function resolveContextSize(config) {
         known = found?.context ?? 0;
         rememberModelContext(config.provider, config.model, known);
       }
+      contextChecked.add(key);
       if (found?.pricing) rememberModelPricing(config.provider, config.model, found.pricing);
       pricingChecked.add(key);
     } catch {
@@ -2062,6 +2111,7 @@ async function buildChatPrompt({ chat, character, config, historyUpTo = null, st
     // the user's own text, not a placeholder to fill in
     substituteHistory: false,
     continuation,
+    pdfInput: !!PROVIDERS[config.provider]?.pdfInput,
     stats,
   });
 }
@@ -2377,6 +2427,23 @@ function editMessage(msg, index) {
     msg.send_date = nowISO();
     await generateResponse({ historyUpTo: index, intoMessage: msg, pushedSwipe: true, prevDate, chat, character });
   });
+  const saveOnly = once(async () => {
+    await save();
+    if (isOnScreen(chat)) renderChat();
+  });
+  // Escape cancels, ⌘/Ctrl+Enter saves — never during an IME composition,
+  // where both keys belong to the candidate window
+  textarea.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      renderChat();
+    } else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      saveOnly();
+    }
+  });
   msgEl.append(
     el('div', { class: 'msg-edit-area' }, textarea),
     el(
@@ -2384,18 +2451,7 @@ function editMessage(msg, index) {
       { class: 'msg-edit-actions' },
       el('button', { class: 'btn btn-small', onclick: () => renderChat() }, t('common.cancel')),
       el('button', { class: 'btn btn-small', title: regenTitle, onclick: saveAndRegenerate }, t('chat.saveRegenerate')),
-      el(
-        'button',
-        {
-          class: 'btn btn-primary btn-small',
-          title: t('chat.saveOnlyTitle'),
-          onclick: once(async () => {
-            await save();
-            if (isOnScreen(chat)) renderChat();
-          }),
-        },
-        t('common.save')
-      )
+      el('button', { class: 'btn btn-primary btn-small', title: t('chat.saveOnlyTitle'), onclick: saveOnly }, t('common.save'))
     )
   );
   textarea.focus();
@@ -2560,7 +2616,6 @@ function openAuthorsNote() {
     rows: 5,
     placeholder: t('chat.instructionsPlaceholder'),
   }, current.text ?? '');
-  const depthInput = el('input', { type: 'number', min: 0, max: 20, value: current.depth ?? 4, style: { maxWidth: '80px' } });
   const content = el(
     'div',
     {},
@@ -2575,11 +2630,9 @@ function openAuthorsNote() {
         class: 'btn btn-primary',
         onclick: async () => {
           const text = textarea.value.trim();
-          // 0 is a real depth (the note goes last), not "unset" — only a
-          // blank or unreadable field falls back to the default
-          const typedDepth = parseInt(depthInput.value, 10);
-          const depth = Math.max(0, Math.min(20, Number.isNaN(typedDepth) ? 4 : typedDepth));
-          if (text) chat.metadata.authorsNote = { text, depth };
+          // The depth (how many messages from the end the note is placed)
+          // has no control here: an imported chat keeps its own
+          if (text) chat.metadata.authorsNote = { text, depth: current.depth ?? 4 };
           else delete chat.metadata.authorsNote;
           await persistChatMetadata(chat); // metadata-only: never rewrites a streaming reply
           overlay.close();
@@ -2804,11 +2857,12 @@ export async function openHistory() {
         el(
           'div',
           { class: 'list-main', onclick: open },
-          el('div', { class: 'list-title' }, `${new Date(chatInfo.metadata.create_date ?? chatInfo.mtime).toLocaleString(currentLocale())}${isCurrent ? t('chat.currentMarker') : ''}`),
-          el('div', { class: 'list-sub' }, `${t('common.nMessages', { count: chatInfo.messageCount })} · ${chatInfo.preview}`)
+          // The conversation's name, as the sidebar shows it; the date it
+          // was started is the detail
+          el('div', { class: 'list-title' }, `${chatInfo.metadata?.title || truncateChars(stripMarkdown(chatInfo.preview ?? ''), 40) || t('sidebar.newConversation')}${isCurrent ? t('chat.currentMarker') : ''}`),
+          el('div', { class: 'list-sub' }, `${new Date(chatInfo.metadata?.create_date ?? chatInfo.mtime).toLocaleString(currentLocale())} · ${t('common.nMessages', { count: chatInfo.messageCount })}`)
         ),
-        iconBtn({ class: 'btn-icon', title: t('sidebar.exportMarkdown'), 'aria-label': t('sidebar.exportMarkdown'), label: t('label.markdown'), onclick: () => exportChat(charName, chatInfo.file, 'markdown') }, 'MD'),
-        iconBtn({ class: 'btn-icon', title: t('sidebar.exportJSONL'), 'aria-label': t('sidebar.exportJSONL'), label: t('label.jsonl'), onclick: () => exportChat(charName, chatInfo.file, 'jsonl') }, '{}'),
+        iconBtn({ class: 'btn-icon', title: t('chat.exportChat'), 'aria-label': t('chat.exportChat'), label: t('label.export'), onclick: () => openExportDialog(charName, chatInfo.file) }, icon('export')),
         iconBtn({
           class: 'btn-icon',
           title: t('chat.deleteChat'),
@@ -2817,8 +2871,7 @@ export async function openHistory() {
           onclick: async () => {
             const ok = await confirmDialog(t('chat.deleteChatConfirm'));
             if (!ok) return;
-            forgetChat(charName, chatInfo.file);
-            await window.tavern.chats.delete(charName, chatInfo.file);
+            if (!(await removeConversation(charName, chatInfo.file))) return;
             await refreshConversations();
             overlay.close();
             // Move on only if the deleted chat is the one on screen NOW (not
@@ -2835,7 +2888,7 @@ export async function openHistory() {
             }
             toast(t('chat.chatDeleted'));
           },
-        }, '🗑')
+        }, icon('trash'))
       )
     );
   }
@@ -2857,7 +2910,15 @@ function exportCurrentChat() {
   const chat = state.currentChat;
   const charName = ownerOf(chat);
   if (!chat || charName == null) return;
-  const file = chat.file;
+  openExportDialog(charName, chat.file, chat);
+}
+
+/**
+ * Pick an export format for a conversation. `chat` is its loaded copy when
+ * there is one (the conversation on screen): only then can it also be copied
+ * to the clipboard as text.
+ */
+function openExportDialog(charName, file, chat = null) {
   const content = el(
     'div',
     {},
@@ -2867,16 +2928,18 @@ function exportCurrentChat() {
       { class: 'modal-actions', style: { justifyContent: 'flex-start' } },
       el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(charName, file, 'markdown'); } }, t('chat.exportMarkdown')),
       el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(charName, file, 'jsonl'); } }, t('chat.exportJSONL')),
-      el('button', {
-        class: 'btn',
-        onclick: () => {
-          navigator.clipboard.writeText(
-            chat.messages.map((m) => `${m.name}: ${m.mes}`).join('\n\n')
-          );
-          overlay.close();
-          toast(t('chat.copiedToClipboard'), 'ok');
-        },
-      }, t('chat.copyAsText'))
+      chat
+        ? el('button', {
+            class: 'btn',
+            onclick: () => {
+              navigator.clipboard.writeText(
+                chat.messages.map((m) => `${m.name}: ${m.mes}`).join('\n\n')
+              );
+              overlay.close();
+              toast(t('chat.copiedToClipboard'), 'ok');
+            },
+          }, t('chat.copyAsText'))
+        : null
     )
   );
   const overlay = modal(content, { width: 420 });
