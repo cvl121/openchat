@@ -47,6 +47,11 @@ export function assistantChatsDir() {
   return path.join(dataDir(), 'chats', ASSISTANT_NAME);
 }
 
+/** Where message attachments and generated images are. */
+export function uploadsDir() {
+  return path.join(dataDir(), 'uploads');
+}
+
 /** Where the document library is (memory.js keeps it). */
 export function documentsDir() {
   return path.join(dataDir(), 'documents');

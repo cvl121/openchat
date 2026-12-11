@@ -107,6 +107,20 @@ export function promptFromMessages(messages) {
   return { system: system.filter(Boolean).join('\n\n'), prompt: parts.join('\n\n') };
 }
 
+/**
+ * How a message's attachment reaches a command-line agent. The app cannot
+ * hand a program an image or a PDF the way it hands one to an API; what it
+ * can do, where the user lets the program read the app's data, is say where
+ * the file is. The result goes through the prompt builder like any resolved
+ * attachment and comes out as "[Attached file: <name>]".
+ * `attachment` is the record a message keeps ({ file, name, kind });
+ * `readable` is whether the program may read the uploads folder.
+ */
+export function attachmentForAgent(attachment, readable) {
+  const name = readable ? `uploads/${attachment.file}` : `${attachment.name} (not readable from here)`;
+  return { kind: 'file', name };
+}
+
 /** What the program is told about the folders it may read, when the user has allowed that. */
 export function dataAccessNote(dirs) {
   if (!dirs?.length) return '';

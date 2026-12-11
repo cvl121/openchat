@@ -129,13 +129,21 @@ function workspaceDir() {
   return dir;
 }
 
-/** The folders a program may read when the user has allowed it: the document library and the conversations. */
+/**
+ * The folders a program may read when the user has allowed it: the document
+ * library, the conversations, and what was attached to them. Never user/
+ * (the settings, with the API keys), presets/ or index/.
+ */
 function readableDirs() {
   return [
     { path: storage.documentsDir(), what: 'documents the user added to the app (plain text)' },
     {
       path: storage.assistantChatsDir(),
       what: 'earlier conversations, one .jsonl file each: the first line is a JSON header (its "title" is the conversation\'s title), every other line one message ("is_user", "mes")',
+    },
+    {
+      path: storage.uploadsDir(),
+      what: 'files attached to messages and images made in the app; a message names its attachments as "[Attached file: uploads/<name>]", with <name> the file in this folder',
     },
   ].filter((d) => fs.existsSync(d.path));
 }

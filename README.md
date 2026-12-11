@@ -84,11 +84,11 @@ If you have [Claude Code](https://claude.com/claude-code) or [Codex CLI](https:/
 What OpenChat does, and does not do:
 
 - It starts the program you installed, exactly as its maker published it, with documented options. It does not ship, modify or wrap a copy.
-- It never reads, stores or forwards the program's sign-in. You sign in with the program itself, in a terminal (`claude`, `codex login`); usage is on your own account with its maker, under their terms.
+- It never reads, stores or forwards the program's sign-in. You sign in with the program itself, in a terminal (`claude`, `codex login`); usage is on your own account with its maker, under their terms. OpenChat has no sign-in of its own for a Claude or ChatGPT subscription: those are used only through their makers' programs.
 - It asks for a reply only. Claude Code is started with no tools at all. Codex CLI is started in its read-only sandbox.
 - The conversation stays in OpenChat and is handed over in full on each turn, so edit, regenerate, branch and memory work as with any provider. Sampling settings and attachments do not apply.
 
-A second switch lets the program read (never change) your document library and your conversations. Claude Code is then given three reading tools, confined to those two folders. Codex CLI's read-only sandbox is set by Codex, not by OpenChat: OpenChat cannot narrow what it reads.
+A second switch lets the program read (never change) what OpenChat stores for you: your document library, your conversations and the files attached to them. Your settings and API keys are never included. Claude Code is then given three reading tools, confined to those folders; an attached image, which cannot be sent to a program the way it is sent to an API, is named to it by where it is, so that it can open it. Codex CLI's read-only sandbox is set by Codex, not by OpenChat: OpenChat cannot narrow what it reads.
 
 Both switches are off by default and each asks you to confirm in a system dialog. Whether a subscription plan covers this kind of use is between you and the program's maker; see [Anthropic's](https://code.claude.com/docs/en/legal-and-compliance) and [OpenAI's](https://openai.com/policies/) terms.
 
