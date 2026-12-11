@@ -58,6 +58,7 @@ const SECTIONS = () => [
   ['general', t('settings.sectionGeneral')],
   ['appearance', t('settings.sectionAppearance')],
   ['generation', t('settings.sectionGeneration')],
+  ['memory', t('settings.sectionMemory')],
   ...(isAdvanced() ? [['presets', t('settings.sectionPresets')]] : []),
   ['data', t('settings.sectionData')],
   ...(isAdvanced() && state.settings.developerMode ? [['developer', t('settings.sectionDeveloper')]] : []),
@@ -98,6 +99,7 @@ export function renderSettings() {
     general: renderGeneral,
     appearance: renderAppearance,
     generation: renderGeneration,
+    memory: renderMemory,
     presets: renderPresets,
     data: renderData,
     developer: renderDeveloper,
@@ -1104,7 +1106,7 @@ function renderData() {
         try {
           const copied = await window.tavern.misc.importDataFolder(dir);
           toast(
-            t('settings.dataImported', { chats: copied.chats, presets: copied.presets }) +
+            t('settings.dataImported', { chats: copied.chats, presets: copied.presets, documents: copied.documents }) +
               (copied.skipped ? t('settings.dataImportedSkipped', { count: copied.skipped }) : ''),
             'ok'
           );
@@ -1116,6 +1118,154 @@ function renderData() {
       },
     }, t('settings.chooseFolder'))
   );
+  return root;
+}
+
+// ---------------------------------------------------------------------------
+// Memory: recall of earlier conversations and of the document library
+
+function renderMemory() {
+  const s = state.settings;
+  s.memory ??= { enabled: false, conversations: true, documents: true };
+  const memory = s.memory;
+  const root = el(
+    'section',
+    {},
+    el('h2', {}, t('settings.memory')),
+    el('p', { class: 'hint', style: { marginBottom: '16px' } }, t('settings.memoryIntro'))
+  );
+
+  const statusLine = el('p', { class: 'hint', style: { marginBottom: '10px' } }, '');
+  const showStatus = (status) => {
+    statusLine.textContent = status.indexing
+      ? t('settings.memoryIndexing')
+      : t('settings.memoryStatus', {
+          conversations: status.conversations.toLocaleString(),
+          documents: status.documents.toLocaleString(),
+          passages: status.passages.toLocaleString(),
+        });
+  };
+  const refreshStatus = () => window.tavern.memory.status().then(showStatus).catch(() => {});
+  // Bring the index up to date, showing progress and then the new numbers
+  const catchUp = (work) => {
+    statusLine.textContent = t('settings.memoryIndexing');
+    return work()
+      .then(showStatus)
+      .catch((err) => {
+        toast(err.message, 'error');
+        refreshStatus();
+      });
+  };
+
+  const save = () => scheduleSettingsSave();
+  root.append(
+    checkboxRow(t('settings.memoryEnable'), {
+      get: () => memory.enabled,
+      set: (v) => {
+        memory.enabled = v;
+        save();
+        // The first time on, this reads every conversation: start now
+        // rather than on the first message
+        if (v) catchUp(() => window.tavern.memory.sync());
+      },
+      hint: t('settings.memoryEnableHint'),
+    }),
+    checkboxRow(t('settings.memoryConversations'), {
+      get: () => memory.conversations,
+      set: (v) => {
+        memory.conversations = v;
+        save();
+      },
+    }),
+    checkboxRow(t('settings.memoryDocuments'), {
+      get: () => memory.documents,
+      set: (v) => {
+        memory.documents = v;
+        save();
+      },
+    })
+  );
+
+  // Documents
+  const list = el('div', { class: 'document-list' });
+  const renderDocuments = async () => {
+    let documents = [];
+    try {
+      documents = await window.tavern.memory.listDocuments();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    clear(list);
+    if (!documents.length) list.append(el('p', { class: 'hint' }, t('settings.noDocuments')));
+    for (const doc of documents) {
+      list.append(
+        el('div', { class: 'list-row static' },
+          icon('file'),
+          el('div', { class: 'list-main' },
+            el('div', { class: 'list-title' }, doc.file),
+            el('div', { class: 'list-sub' },
+              `${Math.max(1, Math.round(doc.size / 1024)).toLocaleString()} KB · ${t('settings.documentPassages', { count: doc.passages.toLocaleString() })}`)
+          ),
+          iconBtn({
+            class: 'btn-icon',
+            title: t('settings.removeDocument'),
+            'aria-label': t('settings.removeDocument'),
+            label: t('label.delete'),
+            onclick: async () => {
+              const ok = await confirmDialog(t('settings.removeDocumentConfirm', { name: doc.file }), { confirmLabel: t('settings.removeDocument') });
+              if (!ok) return;
+              try {
+                await window.tavern.memory.removeDocument(doc.file);
+              } catch (err) {
+                toast(t('common.deleteFailed', { msg: err.message }), 'error');
+              }
+              renderDocuments();
+              refreshStatus();
+            },
+          }, icon('trash'))
+        )
+      );
+    }
+  };
+
+  root.append(
+    el('h3', {}, t('settings.documents')),
+    el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('settings.documentsHint')),
+    el('button', {
+      class: 'btn',
+      style: { marginBottom: '10px' },
+      onclick: async () => {
+        try {
+          const extensions = await window.tavern.memory.documentExtensions();
+          const files = await window.tavern.dialog.openFile({ multi: true, filters: [{ name: t('settings.documents'), extensions }] });
+          if (!files.length) return;
+          const { added, failed } = await window.tavern.memory.addDocuments(files);
+          // A refusal says which file and why; it outranks the count
+          if (failed.length) toast(failed.join('\n'), 'error');
+          else toast(t('settings.documentsAdded', { count: added.length }), 'ok');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        renderDocuments();
+        refreshStatus();
+      },
+    }, t('settings.addDocuments')),
+    list,
+    el('h3', {}, t('settings.memoryIndex')),
+    statusLine,
+    el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('settings.memoryRebuildHint')),
+    el('button', {
+      class: 'btn',
+      onclick: () =>
+        catchUp(() => window.tavern.memory.rebuild()).then(() => {
+          toast(t('settings.memoryRebuilt'), 'ok');
+          renderDocuments();
+        }),
+    }, t('settings.memoryRebuild'))
+  );
+
+  renderDocuments();
+  refreshStatus();
   return root;
 }
 

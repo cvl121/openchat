@@ -21,6 +21,7 @@ import { PROVIDERS, NOVELAI_DEFAULTS, NOVELAI_SIZES, NOVELAI_SAMPLERS } from '..
 import { foldText, truncateChars } from '../shared/text.js';
 import { IMAGE_MIME, parseDataURL } from '../shared/dataurl.js';
 import { t } from '../shared/i18n.js';
+import { isDocumentFile } from '../shared/documentTypes.js';
 import { ASSISTANT_NAME } from '../shared/assistant.js';
 
 export { sanitizeFilename };
@@ -39,7 +40,8 @@ export function setTrashItem(fn) {
   TRASH_ITEM = fn;
 }
 
-async function removeFile(full) {
+/** Move a file to the OS trash (or delete it where there is none). */
+export async function removeFile(full) {
   if (!fs.existsSync(full)) return;
   if (TRASH_ITEM) {
     try {
@@ -194,6 +196,11 @@ export const DEFAULT_SETTINGS = {
   imageGen: { enabled: false, provider: '', model: '', novelai: { ...NOVELAI_DEFAULTS } },
   // Summarize older messages so long chats stop resending the full history
   chatCompression: { enabled: true, afterMessages: 60, prompt: '' },
+  // Recall (memory.js): passages from earlier conversations and from the
+  // document library that bear on the question are added to the prompt. Off
+  // until the user turns it on: it sends text from other conversations to
+  // whichever provider answers.
+  memory: { enabled: false, conversations: true, documents: true },
   appFontSize: 13, // base UI font size (px)
   appFontFamily: 'system', // system | serif | rounded | mono
   activeAPI: 'openrouter',
@@ -316,6 +323,7 @@ export function loadSettings() {
       generationParams: { ...base.generationParams, ...(raw.generationParams ?? {}) },
       chatStyle: { ...base.chatStyle, ...(raw.chatStyle ?? {}) },
       chatCompression: { ...base.chatCompression, ...(raw.chatCompression ?? {}) },
+      memory: { ...base.memory, ...(raw.memory ?? {}) },
       imageGen: {
         ...base.imageGen,
         ...(raw.imageGen ?? {}),
@@ -1087,24 +1095,26 @@ async function referencedUploads(chatDir) {
 }
 
 /**
- * Copy conversations and presets from another data directory with the same
- * layout, along with the uploads (attachments, generated images) those
- * conversations point at. Only chats/Assistant/*.jsonl, presets/*.json and
- * the named files under uploads/ are read; whatever else the folder holds is
- * not this app's. Files that already exist locally are left untouched (the
- * local copy may be newer); conversations and presets among them are counted
- * in `skipped`. Returns { chats, presets, uploads, skipped }.
+ * Copy conversations, presets and library documents from another data
+ * directory with the same layout, along with the uploads (attachments,
+ * generated images) those conversations point at. Only chats/Assistant/*.jsonl,
+ * presets/*.json, the text files under documents/ and the named files under
+ * uploads/ are read; whatever else the folder holds is not this app's (its
+ * index/ is derived data and is rebuilt here, never copied). Files that
+ * already exist locally are left untouched (the local copy may be newer);
+ * conversations, presets and documents among them are counted in `skipped`.
+ * Returns { chats, presets, uploads, documents, skipped }.
  */
 export async function importDataFolder(sourceDir) {
-  const copied = { chats: 0, presets: 0, uploads: 0, skipped: 0 };
+  const copied = { chats: 0, presets: 0, uploads: 0, documents: 0, skipped: 0 };
   // Asynchronous copies: a synchronous loop over many files would freeze the
   // window and stall in-flight streams for as long as it runs.
-  const copyDir = async (src, dest, filterExt, counterKey) => {
+  const copyDir = async (src, dest, accept, counterKey) => {
     if (!fs.existsSync(src)) return;
     fs.mkdirSync(dest, { recursive: true });
     for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
       if (entry.name.startsWith('.')) continue; // skip .DS_Store and friends
-      if (!entry.isFile() || !entry.name.toLowerCase().endsWith(filterExt)) continue;
+      if (!entry.isFile() || !accept(entry.name)) continue;
       try {
         await fs.promises.copyFile(path.join(src, entry.name), path.join(dest, entry.name), fs.constants.COPYFILE_EXCL);
         copied[counterKey]++;
@@ -1115,8 +1125,11 @@ export async function importDataFolder(sourceDir) {
     }
   };
   const sourceChats = path.join(sourceDir, 'chats', ASSISTANT_NAME);
-  await copyDir(sourceChats, chatsDirFor(ASSISTANT_NAME), '.jsonl', 'chats');
-  await copyDir(path.join(sourceDir, 'presets'), presetsDir(), '.json', 'presets');
+  const withExtension = (ext) => (name) => name.toLowerCase().endsWith(ext);
+  await copyDir(sourceChats, chatsDirFor(ASSISTANT_NAME), withExtension('.jsonl'), 'chats');
+  await copyDir(path.join(sourceDir, 'presets'), presetsDir(), withExtension('.json'), 'presets');
+  // The document library (memory.js): the same kinds of file it accepts itself
+  await copyDir(path.join(sourceDir, 'documents'), path.join(dataDir(), 'documents'), isDocumentFile, 'documents');
   // Uploads of every conversation in the source, including the ones skipped
   // above: an earlier import may have brought the conversation without its
   // files. Best effort: a missing or unreadable upload leaves a broken image

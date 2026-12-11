@@ -458,7 +458,7 @@ test('importDataFolder: copies assistant chats and presets only, and skips files
     fs.writeFileSync(path.join(src, 'chats', 'Imp', 'imp.jsonl'), `${JSON.stringify({ character_name: 'Imp' })}\n`);
     fs.writeFileSync(path.join(src, 'chats', 'Assistant', 'talk.jsonl'), `${JSON.stringify({ character_name: 'Assistant', title: 'theirs' })}\n`);
     const first = await importDataFolder(src);
-    assert.deepEqual(first, { chats: 1, presets: 1, uploads: 0, skipped: 0 });
+    assert.deepEqual(first, { chats: 1, presets: 1, uploads: 0, documents: 0, skipped: 0 });
     // Role-play data in the source is not brought across
     for (const gone of ['characters', 'worlds', path.join('chats', 'Imp'), path.join('user', 'personas.json')]) {
       assert.ok(!fs.existsSync(path.join(tmp, gone)), gone);
@@ -467,7 +467,7 @@ test('importDataFolder: copies assistant chats and presets only, and skips files
     const local = path.join(tmp, 'chats', 'Assistant', 'talk.jsonl');
     fs.writeFileSync(local, `${JSON.stringify({ character_name: 'Assistant', title: 'mine' })}\n`);
     const second = await importDataFolder(src);
-    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 0, skipped: 2 });
+    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 0, documents: 0, skipped: 2 });
     assert.equal(JSON.parse(fs.readFileSync(local, 'utf8').split('\n')[0]).title, 'mine');
     fs.rmSync(local);
     await deletePreset('imp-preset');
@@ -655,14 +655,14 @@ test('importDataFolder: brings the uploads its conversations attach, and nothing
     fs.writeFileSync(path.join(src, 'uploads', 'unreferenced.png'), 'someone else\'s');
     fs.writeFileSync(path.join(src, 'escape.png'), 'outside uploads');
     const first = await importDataFolder(src);
-    assert.deepEqual(first, { chats: 1, presets: 0, uploads: 1, skipped: 0 });
+    assert.deepEqual(first, { chats: 1, presets: 0, uploads: 1, documents: 0, skipped: 0 });
     assert.equal(fs.readFileSync(path.join(tmp, 'uploads', 'kept-1.png'), 'utf8'), 'image bytes');
     assert.ok(!fs.existsSync(path.join(tmp, 'uploads', 'unreferenced.png')));
     assert.ok(!fs.existsSync(path.join(tmp, 'escape.png')));
     // A conversation imported earlier without its files gets them on a second import
     fs.rmSync(path.join(tmp, 'uploads', 'kept-1.png'));
     const second = await importDataFolder(src);
-    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 1, skipped: 1 });
+    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 1, documents: 0, skipped: 1 });
     await deleteChat('Assistant', 'pics.jsonl');
   } finally {
     fs.rmSync(src, { recursive: true, force: true });
@@ -693,4 +693,40 @@ test('search: a line that is not a message does not end the scan of its conversa
   const hits = await searchChats('oddline-needle', 'Oddlines');
   assert.equal(hits.length, 1);
   assert.equal(hits[0].index, 3);
+});
+
+test('importDataFolder: brings the library documents, text files only, and never the index', async () => {
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'etavern-import-docs-'));
+  try {
+    fs.mkdirSync(path.join(src, 'documents'));
+    fs.mkdirSync(path.join(src, 'index'));
+    fs.writeFileSync(path.join(src, 'documents', 'handbook.md'), 'theirs');
+    fs.writeFileSync(path.join(src, 'documents', 'Notes.TXT'), 'notes');
+    fs.writeFileSync(path.join(src, 'documents', 'scan.pdf'), '%PDF'); // not a library format
+    fs.writeFileSync(path.join(src, 'documents', '.DS_Store'), 'x');
+    fs.mkdirSync(path.join(src, 'documents', 'nested.md')); // a folder, whatever its name
+    fs.writeFileSync(path.join(src, 'index', 'memory.db'), 'their index');
+    const first = await importDataFolder(src);
+    assert.deepEqual(first, { chats: 0, presets: 0, uploads: 0, documents: 2, skipped: 0 });
+    assert.deepEqual(fs.readdirSync(path.join(tmp, 'documents')).sort(), ['Notes.TXT', 'handbook.md']);
+    assert.ok(!fs.existsSync(path.join(tmp, 'index')));
+    // A document already here is kept as it is, and counted as skipped
+    fs.writeFileSync(path.join(tmp, 'documents', 'handbook.md'), 'mine');
+    const second = await importDataFolder(src);
+    assert.deepEqual(second, { chats: 0, presets: 0, uploads: 0, documents: 0, skipped: 2 });
+    assert.equal(fs.readFileSync(path.join(tmp, 'documents', 'handbook.md'), 'utf8'), 'mine');
+  } finally {
+    fs.rmSync(src, { recursive: true, force: true });
+    fs.rmSync(path.join(tmp, 'documents'), { recursive: true, force: true });
+  }
+});
+
+test('settings: recall is off until turned on, and its options survive an older settings file', () => {
+  fs.rmSync(path.join(tmp, 'user', 'settings.json'), { force: true });
+  assert.deepEqual(loadSettings().memory, { enabled: false, conversations: true, documents: true });
+  const settings = loadSettings();
+  settings.memory = { enabled: true }; // written before an option existed
+  saveSettings(settings);
+  assert.deepEqual(loadSettings().memory, { enabled: true, conversations: true, documents: true });
+  fs.rmSync(path.join(tmp, 'user', 'settings.json'), { force: true });
 });

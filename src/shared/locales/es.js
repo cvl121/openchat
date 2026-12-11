@@ -180,6 +180,10 @@ export const es = {
 
   // Code blocks
   'chat.copyCode': 'Copiar código',
+  'chat.recalledFrom': 'Recuperado de',
+  'chat.openRecalled': 'Abrir esta conversación en el mensaje recuperado',
+  'chat.recalledDocument': 'Un documento de tu biblioteca',
+  'chat.recalledGone': 'Esa conversación ya no existe.',
 
   // Image flow
   'chat.imageHint': 'El modelo de chat intentó responder con una imagen que no puede producir aquí. Activa la generación de imágenes en Ajustes y usa el botón de imagen, o reformula tu petición.',
@@ -195,6 +199,7 @@ export const es = {
   'settings.sectionGeneration': 'Generación',
   'settings.sectionPresets': 'Preajustes',
   'settings.sectionData': 'Datos',
+  'settings.sectionMemory': 'Memoria',
   'settings.sectionDeveloper': 'Desarrollador',
 
   // API section
@@ -400,10 +405,32 @@ export const es = {
   'settings.loadingDataDir': 'Cargando la ubicación de los datos…',
   'settings.dataDirInfo': 'Todos los datos se guardan localmente en {dir} — no se envía nada a ningún sitio salvo a tu proveedor de IA elegido (más una comprobación diaria opcional de versión contra las Releases de GitHub).',
   'settings.importDataFolder': 'Importar carpeta de datos',
-  'settings.importDataHint': 'Selecciona una carpeta de datos de OpenChat existente para copiar sus conversaciones, los archivos adjuntos de estas y sus preajustes. La carpeta debe usar la misma estructura (chats/, presets/, uploads/).',
+  'settings.importDataHint': 'Selecciona una carpeta de datos de OpenChat existente para copiar sus conversaciones, los archivos adjuntos de estas, sus preajustes y los documentos de su biblioteca. La carpeta debe usar la misma estructura (chats/, presets/, uploads/, documents/).',
   'settings.chooseFolder': 'Elegir carpeta…',
-  'settings.dataImported': 'Se importaron {chats} conversaciones, {presets} preajustes',
+  'settings.dataImported': 'Se importaron {chats} conversaciones, {presets} preajustes, {documents} documentos',
   'settings.dataImportedSkipped': ' ({count} ya existían y no se modificaron)',
+
+  // Memory section
+  'settings.memory': 'Memoria',
+  'settings.memoryIntro': 'La aplicación puede mantener en este ordenador un índice de búsqueda de tus conversaciones y de los documentos que añadas. Antes de cada mensaje busca los pasajes relacionados con tu pregunta y se los entrega al modelo, sea cual sea el proveedor que uses.',
+  'settings.memoryEnable': 'Usar la memoria al enviar un mensaje',
+  'settings.memoryEnableHint': 'Los pasajes encontrados se envían a tu proveedor de IA como parte del prompt, incluido texto de otras conversaciones. El índice en sí nunca sale de este ordenador. Cada respuesta indica qué se le entregó.',
+  'settings.memoryConversations': 'Recuperar conversaciones anteriores',
+  'settings.memoryDocuments': 'Recuperar mis documentos',
+  'settings.memoryStatus': 'Indexado: conversaciones {conversations}, documentos {documents}, pasajes {passages}.',
+  'settings.memoryIndex': 'Índice',
+  'settings.memoryIndexing': 'Indexando…',
+  'settings.memoryRebuild': 'Reconstruir índice',
+  'settings.memoryRebuildHint': 'El índice se crea a partir de tus conversaciones y documentos y se puede reconstruir en cualquier momento.',
+  'settings.memoryRebuilt': 'Índice reconstruido',
+  'settings.documents': 'Documentos',
+  'settings.documentsHint': 'Archivos de texto sin formato: notas, Markdown, código, CSV, JSON. Cada uno se copia en la carpeta de datos de la aplicación; los cambios posteriores en el original no se siguen. Los PDF y los archivos de ofimática aún no son compatibles.',
+  'settings.addDocuments': 'Añadir documentos…',
+  'settings.noDocuments': 'Aún no hay documentos.',
+  'settings.documentsAdded': 'Documentos añadidos: {count}',
+  'settings.documentPassages': 'pasajes: {count}',
+  'settings.removeDocument': 'Quitar documento',
+  'settings.removeDocumentConfirm': '¿Quitar «{name}» de tus documentos? La copia de la carpeta de datos de la aplicación va a la papelera; tu archivo original no se toca.',
 
   // Developer section
   'settings.developerLog': 'Registro de desarrollador',
@@ -471,6 +498,9 @@ export const es = {
   'errors.updateCheckFailed': 'Error al buscar actualizaciones (HTTP {status})',
   'errors.noUpdatePending': 'No hay ninguna actualización disponible para descargar',
   'errors.pathNotMinted': 'La ruta no se seleccionó mediante un diálogo de archivos ni arrastrando y soltando',
+  'errors.memoryUnavailable': 'La memoria no está disponible en esta versión de la aplicación.',
+  'errors.documentUnsupported': '{name}: solo se pueden añadir archivos de texto sin formato (notas, Markdown, código, CSV, JSON y similares).',
+  'errors.documentTooLarge': '{name}: supera los {mb} MB.',
   'errors.httpOnly': 'Solo se pueden abrir URLs http(s)',
   'errors.signInCancelled': 'Se canceló el inicio de sesión',
   'errors.signInDenied': 'El inicio de sesión no se completó en el navegador',

@@ -180,6 +180,10 @@ export const ja = {
 
   // Code blocks
   'chat.copyCode': 'コードをコピー',
+  'chat.recalledFrom': '参照元',
+  'chat.openRecalled': 'この会話を参照されたメッセージの位置で開く',
+  'chat.recalledDocument': 'ライブラリ内のドキュメント',
+  'chat.recalledGone': 'その会話はもう存在しません。',
 
   // Image flow
   'chat.imageHint': 'チャットモデルはここでは生成できない画像で答えようとしました。設定で画像生成を有効にして 画像ボタンを使うか、リクエストを言い換えてください。',
@@ -195,6 +199,7 @@ export const ja = {
   'settings.sectionGeneration': '生成',
   'settings.sectionPresets': 'プリセット',
   'settings.sectionData': 'データ',
+  'settings.sectionMemory': 'メモリ',
   'settings.sectionDeveloper': '開発者',
 
   // API section
@@ -400,10 +405,32 @@ export const ja = {
   'settings.loadingDataDir': 'データの保存場所を読み込み中…',
   'settings.dataDirInfo': 'すべてのデータは {dir} にローカル保存されます — 選択したAIプロバイダー以外にはどこにも送信されません（任意で GitHub Releases への1日1回のバージョン確認を除く）。',
   'settings.importDataFolder': 'データフォルダをインポート',
-  'settings.importDataHint': '既存の OpenChat データフォルダを選択して、会話とその添付ファイル、プリセットをコピーします。フォルダは同じレイアウト（chats/、presets/、uploads/）である必要があります。',
+  'settings.importDataHint': '既存の OpenChat データフォルダを選択して、会話とその添付ファイル、プリセット、ライブラリのドキュメントをコピーします。フォルダは同じレイアウト（chats/、presets/、uploads/、documents/）である必要があります。',
   'settings.chooseFolder': 'フォルダを選択…',
-  'settings.dataImported': '会話{chats}件、プリセット{presets}個をインポートしました',
+  'settings.dataImported': '会話{chats}件、プリセット{presets}個、ドキュメント{documents}件をインポートしました',
   'settings.dataImportedSkipped': '（{count}件は既に存在するため変更していません）',
+
+  // Memory section
+  'settings.memory': 'メモリ',
+  'settings.memoryIntro': '会話と追加したドキュメントの検索用インデックスを、このコンピューター上に保持できます。メッセージを送るたびに質問に関係する箇所を探し、利用中のプロバイダーにかかわらずモデルに渡します。',
+  'settings.memoryEnable': 'メッセージ送信時にメモリを使う',
+  'settings.memoryEnableHint': '見つかった箇所は、他の会話のテキストも含め、プロンプトの一部として AI プロバイダーに送信されます。インデックス自体がこのコンピューターの外に出ることはありません。各返信には、渡された参照元が表示されます。',
+  'settings.memoryConversations': '以前の会話を参照する',
+  'settings.memoryDocuments': '自分のドキュメントを参照する',
+  'settings.memoryStatus': 'インデックス済み: 会話 {conversations} 件、ドキュメント {documents} 件、{passages} 箇所。',
+  'settings.memoryIndex': 'インデックス',
+  'settings.memoryIndexing': 'インデックス作成中…',
+  'settings.memoryRebuild': 'インデックスを再構築',
+  'settings.memoryRebuildHint': 'インデックスは会話とドキュメントから作られ、いつでも再構築できます。',
+  'settings.memoryRebuilt': 'インデックスを再構築しました',
+  'settings.documents': 'ドキュメント',
+  'settings.documentsHint': 'プレーンテキストのファイル（メモ、Markdown、コード、CSV、JSON）。それぞれアプリのデータフォルダにコピーされ、元のファイルへの後からの変更は反映されません。PDF とオフィス文書にはまだ対応していません。',
+  'settings.addDocuments': 'ドキュメントを追加…',
+  'settings.noDocuments': 'ドキュメントはまだありません。',
+  'settings.documentsAdded': '追加したドキュメント: {count} 件',
+  'settings.documentPassages': '{count} 箇所',
+  'settings.removeDocument': 'ドキュメントを削除',
+  'settings.removeDocumentConfirm': '「{name}」をドキュメントから削除しますか？アプリのデータフォルダ内のコピーはゴミ箱に移動します。元のファイルは変更されません。',
 
   // Developer section
   'settings.developerLog': '開発者ログ',
@@ -471,6 +498,9 @@ export const ja = {
   'errors.updateCheckFailed': 'アップデートの確認に失敗しました（HTTP {status}）',
   'errors.noUpdatePending': 'ダウンロード可能な更新はありません',
   'errors.pathNotMinted': 'パスがファイルダイアログまたはドラッグ&ドロップで選択されていません',
+  'errors.memoryUnavailable': 'このビルドではメモリを利用できません。',
+  'errors.documentUnsupported': '{name}: 追加できるのはプレーンテキストのファイル（メモ、Markdown、コード、CSV、JSON など）だけです。',
+  'errors.documentTooLarge': '{name}: {mb} MB を超えています。',
   'errors.httpOnly': '開けるのは http(s) のURLのみです',
   'errors.signInCancelled': 'サインインをキャンセルしました',
   'errors.signInDenied': 'ブラウザでサインインが完了しませんでした',
