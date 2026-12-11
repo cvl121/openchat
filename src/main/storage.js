@@ -14,7 +14,7 @@ import { IMAGE_MIME, parseDataURL } from '../shared/dataurl.js';
 import { t } from '../shared/i18n.js';
 import { isDocumentFile } from '../shared/documentTypes.js';
 import { ASSISTANT_NAME } from '../shared/assistant.js';
-import { dataDir, documentsDir, setDataDir, safeChild, writeFileAtomic, removeFile } from './dataFolder.js';
+import { dataDir, documentsDir, uploadsDir, setDataDir, safeChild, writeFileAtomic, removeFile } from './dataFolder.js';
 import { resetSettingsStore, DEFAULT_GENERATION_PARAMS } from './settingsStore.js';
 import { chatsDirFor, chatFileArrived } from './chatStore.js';
 
@@ -84,10 +84,6 @@ const UPLOAD_MIMES = {
 // SVG is markup: a model reads its source, and no provider takes it as an image
 const TEXT_KINDS = new Set(['txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py', 'svg']);
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
-
-function uploadsDir() {
-  return path.join(dataDir(), 'uploads');
-}
 
 function uploadKind(ext) {
   // Only the formats providers accept as image input (IMAGE_MIME). An SVG

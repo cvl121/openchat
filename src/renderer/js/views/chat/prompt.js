@@ -14,10 +14,12 @@ import {
   rememberModelPricing,
   state,
   userName,
+  isCliAgent,
 } from '../../state.js';
 import { buildMessages } from '../../promptBuilder.js';
 import { estimateTokens } from '../../util.js';
 import { recallQuery, recalledForPrompt } from '../../recall.js';
+import { attachmentForAgent } from '../../../../shared/cliAgents.js';
 
 // Prompt-ready upload contents, LRU-capped: image entries are base64 data
 // URLs that can run tens of MB each, so an unbounded cache leaks memory over
@@ -34,8 +36,13 @@ const RESOLVED_UPLOADS_MAX = 32;
  * IPC copies, and LRU churn on every send. Twice the window is a conservative
  * bound — attachments only ever ADD tokens, so anything past it is trimmed
  * either way.
+ *
+ * `forAgent` is set when the reply comes from a command-line agent
+ * ({ readable }: whether it may read the uploads folder). A program cannot be
+ * handed an image or a PDF: those are named instead (see attachmentForAgent),
+ * and only text files are read and inlined.
  */
-async function resolveAttachments(messages, contextSize = 0) {
+async function resolveAttachments(messages, contextSize = 0, forAgent = null) {
   let cutoff = 0; // oldest index whose attachments still get resolved
   if (contextSize > 0) {
     let tokens = 0;
@@ -55,6 +62,10 @@ async function resolveAttachments(messages, contextSize = 0) {
     }
     const resolved = [];
     for (const a of attachments) {
+      if (forAgent && a.kind !== 'text') {
+        resolved.push(attachmentForAgent(a, forAgent.readable));
+        continue;
+      }
       let data = resolvedUploads.get(a.file);
       if (data) {
         resolvedUploads.delete(a.file); // re-insert below to mark most-recently-used
@@ -133,7 +144,8 @@ export async function buildChatPrompt({ chat, config, historyUpTo = null, stats 
   const summaryStart = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const fullHistory = historyUpTo === null ? chat.messages : chat.messages.slice(0, historyUpTo);
   const history = fullHistory.slice(Math.min(summaryStart, fullHistory.length));
-  const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size);
+  const forAgent = isCliAgent(config.provider) ? { readable: state.settings.cliAgents?.dataAccess === true } : null;
+  const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size, forAgent);
   const passages = recall ? await recallPassages(chat, history, summaryStart) : [];
   const messages = buildMessages({
     character: ASSISTANT_CHARACTER.card.data,

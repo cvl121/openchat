@@ -16,6 +16,7 @@ import {
   isCliAgent,
   promptFromMessages,
   dataAccessNote,
+  attachmentForAgent,
   claudeCodeArgs,
   codexCliArgs,
   readClaudeCodeLine,
@@ -150,6 +151,12 @@ test('promptFromMessages: several leading system messages join; nothing from the
   ]);
   assert.equal(system, 'One\n\nTwo');
   assert.equal(prompt, 'Assistant: Hello.');
+});
+
+test('attachmentForAgent: a file the program may read is named by where it is, one it may not by what it was called', () => {
+  const picture = { file: 'a1b2-photo.png', name: 'photo.png', kind: 'image', mime: 'image/png' };
+  assert.deepEqual(attachmentForAgent(picture, true), { kind: 'file', name: 'uploads/a1b2-photo.png' });
+  assert.deepEqual(attachmentForAgent(picture, false), { kind: 'file', name: 'photo.png (not readable from here)' });
 });
 
 // ------------------------------------------------------------- the options
@@ -367,7 +374,7 @@ test('sendMessage (Claude Code): streams the reply, passes the conversation on s
   assert.ok(call.options.env[pathVar].split(path.delimiter).includes(bin));
 });
 
-test('sendMessage (Claude Code): with data access it may read the two folders, and is told where they are', async () => {
+test('sendMessage (Claude Code): with data access it may read the documents, the conversations and their attachments, and is told where they are', async () => {
   fs.mkdirSync(path.join(data, 'documents'), { recursive: true });
   fs.mkdirSync(path.join(data, 'chats', ASSISTANT_NAME), { recursive: true });
   setCliAgents({ enabled: true, dataAccess: true });
@@ -376,9 +383,14 @@ test('sendMessage (Claude Code): with data access it may read the two folders, a
   });
   await agents.sendMessage([{ role: 'system', content: 'S' }, { role: 'user', content: 'hi' }], { provider: 'claude-code' }, null);
   const { args } = calls[0];
-  const dirs = [path.join(data, 'documents'), path.join(data, 'chats', ASSISTANT_NAME)];
+  const dirs = [path.join(data, 'documents'), path.join(data, 'chats', ASSISTANT_NAME), path.join(data, 'uploads')];
   assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep');
-  assert.deepEqual(args.slice(args.indexOf('--add-dir') + 1, args.indexOf('--add-dir') + 3), dirs);
+  // Exactly these three: the option after the last of them is the next flag
+  assert.deepEqual(args.slice(args.indexOf('--add-dir') + 1, args.indexOf('--add-dir') + 4), dirs);
+  assert.equal(args[args.indexOf('--add-dir') + 4], '--restricted');
+  // The settings (and with them the API keys) are in user/: never handed over
+  assert.ok(fs.existsSync(path.join(data, 'user')));
+  assert.ok(!args.some((arg) => arg === path.join(data, 'user') || arg === data));
   const system = args[args.indexOf('--system-prompt') + 1];
   assert.ok(system.startsWith('S\n\nYou may read (never change)'));
   for (const dir of dirs) assert.ok(system.includes(dir));

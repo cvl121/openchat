@@ -138,7 +138,7 @@ test('command-line agents: a reply from an installed program, start to finish', 
     assert.equal(status.dataAccess, false);
   });
 
-  await t.test('with data access confirmed, Claude Code may read the documents and conversations, and nothing else', async () => {
+  await t.test('with data access confirmed, Claude Code may read the documents, the conversations and their attachments, and nothing else', async () => {
     await app.close();
     const settings = JSON.parse(fs.readFileSync(settingsFile(dataDir), 'utf8'));
     settings.cliAgents = { enabled: true, dataAccess: true };
@@ -151,11 +151,32 @@ test('command-line agents: a reply from an installed program, start to finish', 
     const call = chatCalls().at(-1);
     assert.equal(call.args[call.args.indexOf('--tools') + 1], 'Read,Glob,Grep');
     const at = call.args.indexOf('--add-dir');
-    assert.deepEqual(call.args.slice(at + 1, at + 3).map((dir) => fs.realpathSync(dir)), [
+    assert.deepEqual(call.args.slice(at + 1, at + 4).map((dir) => fs.realpathSync(dir)), [
       fs.realpathSync(path.join(dataDir, 'documents')),
       fs.realpathSync(path.join(dataDir, 'chats', 'Assistant')),
+      fs.realpathSync(path.join(dataDir, 'uploads')),
     ]);
+    assert.equal(call.args[at + 4], '--restricted');
     assert.match(call.args[call.args.indexOf('--system-prompt') + 1], /You may read \(never change\)/);
+  });
+
+  await t.test('an attached image is named to the program by where it is, not sent', async () => {
+    const picture = path.join(programs.dir, 'heron.png');
+    fs.writeFileSync(picture, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64'));
+    const picked = await app.pickPath(picture);
+    const stored = await app.evaluate(async (file) => {
+      const upload = await window.tavern.files.importUpload(file);
+      const { pending } = await import('./js/views/chat/attachments.js');
+      pending.list.push(upload);
+      return upload.file;
+    }, picked);
+    // The stand-in answers with the last line it was given: here, the line that names the file
+    await ask('What bird is this?', 'claude heard: [Attached file: uploads/');
+    const call = chatCalls().at(-1);
+    assert.ok(call.stdin.includes(`What bird is this?\n\n[Attached file: uploads/${stored}]`));
+    assert.ok(!call.stdin.includes('base64') && !call.stdin.includes('iVBOR'));
+    assert.ok(fs.existsSync(path.join(dataDir, 'uploads', stored)));
+    assert.match(call.args[call.args.indexOf('--system-prompt') + 1], /\[Attached file: uploads\/<name>\]/);
   });
 
   await t.test('switching the agents off takes them out of the provider list and back to an API provider', async () => {
