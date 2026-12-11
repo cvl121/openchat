@@ -2917,7 +2917,7 @@ export async function openHistory() {
     {},
     el(
       'div',
-      { class: 'form-inline', style: { justifyContent: 'space-between' } },
+      { class: 'modal-head' },
       el('h2', {}, t('chat.chatHistory')),
       el('button', {
         class: 'btn btn-small',
@@ -3177,6 +3177,10 @@ function searchRow(title, text, q, onclick) {
   );
 }
 
+// The message a jump last landed on, and the timer that takes its ring off
+let jumpTarget = null;
+let jumpTimer = null;
+
 function jumpToMessage(index) {
   let target = document.querySelector(`#messages [data-index="${index}"]`);
   if (!target && index >= 0 && index < renderWindowStart) {
@@ -3204,11 +3208,12 @@ function jumpToMessage(index) {
         setTimeout(() => target.scrollIntoView({ block: 'center' }), 120);
       })
     );
-    target.style.outline = '2px solid var(--accent)';
-    target.style.borderRadius = '12px';
-    setTimeout(() => {
-      target.style.outline = '';
-      target.style.borderRadius = '';
-    }, 1600);
+    // One ring at a time; jumping to the same message again starts it over
+    clearTimeout(jumpTimer);
+    jumpTarget?.classList.remove('jump-target');
+    void target.offsetWidth; // restarts the fade when it is the same message
+    jumpTarget = target;
+    target.classList.add('jump-target');
+    jumpTimer = setTimeout(() => target.classList.remove('jump-target'), 1600);
   }
 }
