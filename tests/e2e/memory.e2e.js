@@ -165,6 +165,11 @@ test('memory: from switching it on to recalling conversations and documents', { 
     await app.click('button.msg-source', 'Database tooling');
     await app.waitFor(() => document.querySelector('.chat-title-text')?.textContent === 'Database tooling', null, { what: 'the earlier conversation' });
     assert.deepEqual(await replies(), ['Use Flyway: versioned SQL files, and it runs the same way in CI and on a laptop.']);
+    // The message it was taken from is the one that is marked, and marking it
+    // moves nothing but the message list: the window itself must not scroll
+    const marked = await app.waitFor(() => document.querySelector('.msg.jump-target .msg-content')?.innerText.trim(), null, { what: 'the marked message' });
+    assert.match(marked, /^Use Flyway/);
+    assert.deepEqual(await app.evaluate(() => [document.body.scrollTop, document.body.scrollHeight - window.innerHeight]), [0, 0]);
   });
 
   await t.test('a removed document is gone from the library, the disk and recall', async () => {

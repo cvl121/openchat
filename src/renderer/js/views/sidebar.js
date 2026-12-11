@@ -184,7 +184,7 @@ function renderConversationList() {
       el('div', { class: 'sidebar-section-title' }, t('sidebar.conversations')),
       el(
         'div',
-        { style: { padding: '14px 10px', color: 'var(--text-dim)', fontSize: '12px' } },
+        { style: { padding: '14px 8px', color: 'var(--text-dim)', fontSize: '12px' } },
         q ? t('common.noMatches') : t('sidebar.noConversationsYet')
       )
     );
