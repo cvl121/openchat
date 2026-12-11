@@ -1,0 +1,183 @@
+// Conversations as a set: the list, and opening, creating, deleting and
+// renaming one. Everything here ends in a repaint of the chat view or the
+// sidebar, asked for through session.js's hooks.
+
+import { toast } from '../../util.js';
+import { state, convKey, runFor, runForChat, clearUnread, userName, devLog, scheduleSettingsSave } from '../../state.js';
+import { t } from '../../../../shared/i18n.js';
+import { hooks, nextSelection, isLatestSelection, isCurrentConversation, isDeleted, markDeleted, unmarkDeleted, inlineEditOpen, updateChatTitleInPlace } from './session.js';
+import { cancelOneShots } from './oneShot.js';
+import { persistChatMetadata } from './store.js';
+import { pending } from './attachments.js';
+
+/**
+ * Drop everything held in memory for a chat that is being deleted. The run is
+ * removed from the registry BEFORE aborting: with the run already gone, the
+ * aborted llm:error event no-ops instead of persisting into (and thereby
+ * resurrecting) the deleted file.
+ */
+export function forgetChat(file) {
+  markDeleted(file);
+  const run = runFor(file);
+  if (run) {
+    state.runs.delete(run.requestId);
+    window.tavern.llm.stop(run.requestId);
+  }
+  // One-shot calls still working for this conversation (its title, its
+  // compression summary) have nowhere to land any more
+  cancelOneShots(convKey(file));
+  clearUnread(file);
+}
+
+// Newest list request: replies can come back out of order (every finished
+// reply, rename and delete asks for the list), and an older one must not
+// overwrite a newer one.
+let conversationsSeq = 0;
+
+/** Reload the sidebar's conversation list. */
+export async function refreshConversations() {
+  const seq = ++conversationsSeq;
+  const list = await window.tavern.chats.list();
+  if (seq !== conversationsSeq) return; // a newer refresh is already on its way
+  state.conversations = list;
+  hooks.renderSidebar();
+}
+
+/** At startup: show the chat view on the newest conversation, or on a new one when there is none. */
+export async function openLatestConversation() {
+  const token = nextSelection();
+  state.view = 'chat';
+  await refreshConversations();
+  if (!isLatestSelection(token)) return; // the user already opened something
+  const [latest] = state.conversations;
+  if (latest) {
+    await openConversation(latest.file, token);
+  } else {
+    await newChat({ token });
+  }
+}
+
+/**
+ * Show the conversation stored as `file` in the chat view. Resolves to
+ * whether it is now on screen: a newer request to open something else wins.
+ */
+export async function openConversation(file, token = nextSelection()) {
+  state.view = 'chat';
+  // A mid-stream run keeps its chat live in memory — reuse it so the reply
+  // keeps streaming in place instead of loading the stale on-disk copy.
+  const run = runFor(file);
+  const loaded = run ? run.chat : await window.tavern.chats.load(file);
+  // It loaded, so it exists: a file of this name that was deleted earlier in
+  // the session has come back (a data-folder import) and is writable again
+  unmarkDeleted(file);
+  if (!isLatestSelection(token)) return false; // a newer selection took over meanwhile
+  state.currentChat = loaded;
+  state.undoStack = [];
+  pending.list = [];
+  clearUnread(file);
+  hooks.renderChat({ scrollBottom: true });
+  hooks.renderSidebar();
+  return true;
+}
+
+/** Start a new conversation and show it. */
+export async function newChat({ token = nextSelection() } = {}) {
+  state.view = 'chat'; // New Chat from another view (Settings) comes back to the chat
+  // The conversation on screen is still empty: it IS the new chat. Creating
+  // another file each time piles up blank "New conversation" rows.
+  const open = state.currentChat;
+  if (open && !open.messages.length && !isDeleted(open.file) && !runForChat(open)) {
+    hooks.renderChat({ scrollBottom: true });
+    hooks.renderSidebar();
+    document.getElementById('chat-input')?.focus();
+    return;
+  }
+  const created = await window.tavern.chats.create(userName());
+  if (!isLatestSelection(token)) return; // user switched elsewhere while the file was created
+  state.currentChat = created;
+  state.undoStack = [];
+  pending.list = [];
+  await refreshConversations(); // the new conversation joins the list
+  if (!isLatestSelection(token)) return;
+  hooks.renderChat({ scrollBottom: true });
+}
+
+/**
+ * Delete a conversation's file and everything held in memory for it.
+ * Resolves to whether the file is gone. When the delete fails the
+ * conversation is still on disk and has to stay writable: left marked as
+ * deleted, every message sent in it from then on would be dropped without a
+ * word (see saveChat).
+ */
+async function removeConversation(file) {
+  forgetChat(file);
+  try {
+    await window.tavern.chats.delete(file);
+    return true;
+  } catch (err) {
+    unmarkDeleted(file);
+    devLog('ERR', `could not delete chat ${file}: ${err.message}`);
+    toast(t('common.deleteFailed', { msg: err.message }), 'error');
+    return false;
+  }
+}
+
+/**
+ * Delete a conversation for good: its file, its pin, its place in the list.
+ * If it was the one on screen, the next one opens (or a new one, when it was
+ * the last). The one way a conversation is deleted, whichever control asked.
+ * Resolves to whether it was deleted.
+ */
+export async function deleteConversation(file) {
+  if (!(await removeConversation(file))) return false;
+  const pins = state.settings.pinnedConversations;
+  if (pins?.includes(file)) {
+    state.settings.pinnedConversations = pins.filter((f) => f !== file);
+    scheduleSettingsSave();
+  }
+  await refreshConversations();
+  // Move on only if the deleted conversation is STILL the one on screen —
+  // the user may have opened another meanwhile
+  if (isCurrentConversation(file)) {
+    // Not simply the first entry: if a newer list request superseded the one
+    // above, the list in hand may still carry the conversation just deleted
+    const next = state.conversations.find((c) => c.file !== file);
+    if (next) await openConversation(next.file);
+    else await newChat();
+  }
+  return true;
+}
+
+/** Give a conversation a title (the sidebar's Rename, and the automatic title). */
+export async function renameConversation(file, title) {
+  // Prefer the live in-memory chat (current or mid-stream run) so a later
+  // rewrite from the run doesn't clobber the rename with stale metadata.
+  const run = runFor(file);
+  const chat = isCurrentConversation(file)
+    ? state.currentChat
+    : run?.chat ?? await window.tavern.chats.load(file);
+  chat.metadata.title = title;
+  await persistChatMetadata(chat);
+  await refreshConversations();
+  if (isCurrentConversation(file) && state.view === 'chat') {
+    // An open inline edit must survive the rename: patch the header only
+    if (inlineEditOpen()) updateChatTitleInPlace(title);
+    else hooks.renderChat();
+  }
+}
+
+/** Ctrl+Tab / Ctrl+Shift+Tab: cycle through the conversations. */
+export async function cycleConversation(dir) {
+  if (state.view !== 'chat') return;
+  try {
+    const list = state.conversations;
+    if (list.length < 2) return;
+    const idx = list.findIndex((c) => c.file === state.currentChat?.file);
+    const next = list[(idx + dir + list.length) % list.length];
+    if (next && next.file !== state.currentChat?.file) await openConversation(next.file);
+  } catch (err) {
+    // Fired from a keyboard shortcut with nobody awaiting it — surface the failure
+    devLog('ERR', `could not switch conversation: ${err.message}`);
+    toast(err.message, 'error');
+  }
+}

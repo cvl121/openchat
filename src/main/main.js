@@ -1,4 +1,9 @@
-import { app, BrowserWindow, protocol, net, Menu, shell, safeStorage, clipboard, ipcMain, nativeTheme } from 'electron';
+// The main process's entry: the window and its menus, the tavern:// protocol
+// (serves uploads/ and nothing else), and startup, which wires the rest
+// together (storage, language, theme, IPC, update checks, recall). The app's
+// lifecycle (one instance, quit) is at the end of the file.
+
+import { app, BrowserWindow, protocol, net, Menu, shell, safeStorage, clipboard, nativeTheme } from 'electron';
 import path from 'node:path';
 import url from 'node:url';
 import {
@@ -9,9 +14,8 @@ import {
   setTrashItem,
   hasPendingChatWrites,
   flushChatWrites,
-  QUIT_FLUSH_MS,
 } from './storage.js';
-import { registerIPC, applyNativeTheme } from './ipc.js';
+import { registerIPC, applyNativeTheme, mainWindow, showMainWindow } from './ipc.js';
 import { setFetch } from './llm.js';
 import { scheduleSync, closeMemory } from './memory.js';
 import { checkForUpdate } from './updates.js';
@@ -23,6 +27,14 @@ const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 protocol.registerSchemesAsPrivileged([
   { scheme: 'tavern', privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
+
+/**
+ * fetch through Chromium's network stack, which follows the system proxy
+ * settings (Node's own fetch does not, so behind a corporate proxy nothing
+ * would connect). No cookies are kept or sent, and nothing is served from
+ * the HTTP cache: these are API calls, not page loads.
+ */
+const systemFetch = (input, init) => net.fetch(input, { ...init, credentials: 'omit', cache: 'no-store' });
 
 function createWindow() {
   const win = new BrowserWindow({
@@ -111,7 +123,7 @@ function buildMenu() {
   // macOS keeps the app (and this menu) alive with every window closed: an
   // item chosen then brings a window back instead of doing nothing
   const send = (channel) => () => {
-    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const win = mainWindow();
     if (win) win.webContents.send(channel);
     else if (app.isReady()) createWindow();
   };
@@ -184,36 +196,6 @@ function startUpdateChecks() {
   setInterval(run, 24 * 60 * 60 * 1000);
 }
 
-/**
- * fetch through Chromium's network stack, which follows the system proxy
- * settings (Node's own fetch does not, so behind a corporate proxy nothing
- * would connect). No cookies are kept or sent, and nothing is served from
- * the HTTP cache: these are API calls, not page loads.
- */
-const systemFetch = (input, init) => net.fetch(input, { ...init, credentials: 'omit', cache: 'no-store' });
-
-// One instance per data folder. A second process would hold its own copy of
-// the settings in memory and write the whole file back on every change and at
-// quit, silently undoing whatever the first one saved in between (and both
-// would append to the same chat files). The lock is released when the process
-// exits, so the relaunch after an update install gets it as usual.
-const isPrimaryInstance = app.requestSingleInstanceLock();
-if (!isPrimaryInstance) {
-  app.quit();
-} else {
-  app.on('second-instance', () => {
-    const [win] = BrowserWindow.getAllWindows();
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-    } else if (app.isReady()) {
-      createWindow(); // macOS: running with every window closed
-    }
-  });
-  app.whenReady().then(startApp);
-}
-
 function startApp() {
   // Encrypt API keys at rest with the OS keychain where available
   // (falls back to plaintext on e.g. Linux without a secret service)
@@ -234,17 +216,27 @@ function startApp() {
   setLocale(locale);
   applyNativeTheme(settings.theme); // before the window is created
   setFetch(systemFetch); // provider requests follow the system proxy
-  registerIPC({ fetchImpl: systemFetch });
+  // The page re-resolves the language at startup and when the setting
+  // changes; the menu is rebuilt in it then
+  registerIPC({ fetchImpl: systemFetch, onLocaleChange: buildMenu });
   buildMenu();
-  // The renderer re-resolves the locale on startup and on setting changes
-  ipcMain.on('i18n:setLocale', (_event, code) => {
-    setLocale(code);
-    buildMenu();
-  });
+  registerUploadsProtocol();
 
-  // URLs look like tavern://data/uploads/<file>. Nothing else in the data
-  // directory is served: settings, and whatever an older install left there,
-  // are not the page's to fetch.
+  const win = createWindow();
+  setSpellcheckLanguage(win, locale);
+  startUpdateChecks();
+  // Recall, where the user has turned it on: catch the index up with what
+  // changed since the last run, once the window has had time to settle
+  if (settings.memory?.enabled) scheduleSync(4000);
+}
+
+/**
+ * tavern://data/uploads/<file> serves a file of the uploads folder
+ * (attachments, generated images). Nothing else in the data directory is
+ * served: settings, and whatever an older install left there, are not the
+ * page's to fetch.
+ */
+function registerUploadsProtocol() {
   protocol.handle('tavern', async (request) => {
     try {
       const { pathname } = new URL(request.url);
@@ -261,26 +253,45 @@ function startApp() {
     }
   });
 
-  const win = createWindow();
-  // macOS spellchecks with the native, language-auto-detecting checker; on
-  // other platforms Chromium needs the dictionary named. Chinese/Japanese
-  // have no Chromium dictionaries — keep the default rather than clearing it.
-  if (process.platform !== 'darwin') {
-    const dictionaries = { en: ['en-US'], es: ['es'] }[locale];
-    if (dictionaries) {
-      try {
-        win.webContents.session.setSpellCheckerLanguages(dictionaries);
-      } catch {}
-    }
-  }
-  startUpdateChecks();
-  // Recall, where the user has turned it on: catch the index up with what
-  // changed since the last run, once the window has had time to settle
-  if (settings.memory?.enabled) scheduleSync(4000);
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
-  });
 }
+
+/**
+ * macOS spellchecks with the native, language-auto-detecting checker; on
+ * other platforms Chromium needs the dictionary named. Chinese and Japanese
+ * have no Chromium dictionaries: the default is kept rather than cleared.
+ */
+function setSpellcheckLanguage(win, locale) {
+  if (process.platform === 'darwin') return;
+  const dictionaries = { en: ['en-US'], es: ['es'] }[locale];
+  if (!dictionaries) return;
+  try {
+    win.webContents.session.setSpellCheckerLanguages(dictionaries);
+  } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle
+
+// One instance per data folder. A second process would hold its own copy of
+// the settings in memory and write the whole file back on every change and at
+// quit, silently undoing whatever the first one saved in between (and both
+// would append to the same chat files). The lock is released when the process
+// exits, so the relaunch after an update install gets it as usual.
+const isPrimaryInstance = app.requestSingleInstanceLock();
+if (!isPrimaryInstance) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    // macOS can be running with every window closed
+    if (!showMainWindow() && app.isReady()) createWindow();
+  });
+  app.whenReady().then(startApp);
+}
+
+// macOS: the Dock icon was clicked with every window closed
+app.on('activate', () => {
+  if (app.isReady() && BrowserWindow.getAllWindows().length === 0) createWindow();
+});
 
 app.on('quit', () => closeMemory());
 
@@ -297,5 +308,5 @@ app.on('will-quit', (event) => {
   if (quitFlushed || !hasPendingChatWrites()) return;
   quitFlushed = true;
   event.preventDefault();
-  flushChatWrites(QUIT_FLUSH_MS).finally(() => app.quit());
+  flushChatWrites().finally(() => app.quit());
 });

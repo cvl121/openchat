@@ -1,15 +1,13 @@
 // Conversation sidebar: search, pinned + recent conversations, bottom navigation.
 
 import { el, clear, relativeDate, toast, confirmDialog, promptDialog, stripMarkdown, keyboardClickable, uiZoom, IS_MAC } from '../util.js';
-import { state, scheduleSettingsSave, runFor, isUnread, ASSISTANT_CHARACTER } from '../state.js';
+import { state, scheduleSettingsSave, runFor, isUnread } from '../state.js';
 import { streamingDots } from '../components.js';
 import { icon } from '../icons.js';
 import { t } from '../../../shared/i18n.js';
 import { foldText, truncateChars } from '../../../shared/text.js';
 
-const ASSISTANT_NAME = ASSISTANT_CHARACTER.card.data.name;
-
-let callbacks = {}; // { selectConversation, deleteConversation, renameConversation, newChat, navigate, globalSearch }
+let callbacks = {}; // { openConversation, deleteConversation, renameConversation, newChat, navigate, globalSearch }: lent by the app shell (app.js)
 
 export function initSidebar(cb) {
   callbacks = cb;
@@ -219,12 +217,12 @@ function conversationRow(convo, isPinned) {
       // One line per conversation: the date heading above places it in time,
       // and the exact age and size are a hover away
       title: `${relativeDate(convo.mtime)} · ${t('common.nMessages', { count: convo.messageCount })}`,
-      onclick: () => callbacks.selectConversation?.(convo.file),
+      onclick: () => callbacks.openConversation?.(convo.file),
     },
     el('div', { class: 'conv-name' }, conversationTitle(convo)),
     rowIndicator({
-      processing: !!runFor(ASSISTANT_NAME, convo.file),
-      unread: isUnread(ASSISTANT_NAME, convo.file),
+      processing: !!runFor(convo.file),
+      unread: isUnread(convo.file),
     })
   );
   const openMenu = (at) =>
@@ -251,7 +249,7 @@ function conversationRow(convo, isPinned) {
 
 async function exportConversation(file, format) {
   try {
-    const saved = await window.tavern.chats.export(ASSISTANT_NAME, file, format);
+    const saved = await window.tavern.chats.export(file, format);
     if (saved) toast(t('sidebar.conversationExported'), 'ok');
   } catch (err) {
     toast(t('common.exportFailed', { msg: err.message }), 'error');

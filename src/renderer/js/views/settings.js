@@ -13,6 +13,7 @@ import {
   PROVIDERS,
   chatProviderIds,
   imageProviderIds,
+  isCliAgent,
   isAdvanced,
   apiConfig,
   scheduleSettingsSave,
@@ -225,6 +226,96 @@ function undecryptableKeysNotice() {
     el('div', {}, btn));
 }
 
+/** "Test Connection": one short real request with the settings as they are, and its outcome beside the button. */
+function connectionTestRow() {
+  const testBtn = el('button', { class: 'btn btn-primary' }, t('settings.testConnection'));
+  const testResult = el('span', { class: 'hint', style: { marginLeft: '10px' } });
+  testBtn.addEventListener('click', async () => {
+    testBtn.disabled = true;
+    testResult.textContent = t('settings.testing');
+    testResult.style.color = 'var(--text-dim)';
+    try {
+      await saveSettingsNow();
+      const result = await window.tavern.llm.test(apiConfig());
+      testResult.textContent = t('settings.connected', { ms: result.latencyMs, sample: result.sample.trim() });
+      testResult.style.color = 'var(--ok)';
+      devLog('INFO', t('settings.devlogTestOK', { ms: result.latencyMs }));
+    } catch (err) {
+      testResult.textContent = err.message;
+      testResult.style.color = 'var(--danger)';
+      devLog('ERR', t('settings.devlogTestFailed', { msg: err.message }));
+    }
+    testBtn.disabled = false;
+  });
+  return el('div', { class: 'form-row', style: { marginTop: '18px' } }, testBtn, testResult);
+}
+
+/** Where a command-line agent was found, or how to get it. Filled in once the main process has looked. */
+function agentStatusLine(id) {
+  const agent = PROVIDERS[id];
+  const line = el('div', { class: 'hint' }, t('settings.agentLooking'));
+  window.tavern.agents
+    .status()
+    .then((status) => {
+      const found = status.agents?.[id];
+      clear(line);
+      if (found?.found) {
+        line.append(t('settings.agentFound', { version: found.version || agent.label, path: found.path }));
+        return;
+      }
+      // Not installed is a state, not a fault: no warning colour
+      line.append(
+        t('settings.agentMissing', { label: agent.label, command: agent.command }),
+        ' ',
+        el('a', {
+          href: '#',
+          style: { color: 'var(--accent)' },
+          onclick: (e) => {
+            e.preventDefault();
+            window.tavern.misc.openExternal(agent.homeURL);
+          },
+        }, agent.homeURL)
+      );
+    })
+    .catch((err) => {
+      line.textContent = err.message;
+      line.style.color = 'var(--danger)';
+    });
+  return line;
+}
+
+/** Settings → API for a command-line agent: the program, how to sign in, and the model it is asked for. */
+function agentRows(s) {
+  const id = s.activeAPI;
+  const agent = PROVIDERS[id];
+  const modelCombo = combobox({
+    value: s.models?.[id] ?? '',
+    placeholder: t('settings.agentDefaultModel'),
+    emptyText: t('chat.noMatchingModels'),
+    onChange: (v) => {
+      s.models = s.models ?? {};
+      if (v.trim()) s.models[id] = v.trim();
+      else delete s.models[id];
+      scheduleSettingsSave();
+    },
+  });
+  modelCombo.setItems(agent.models.map((value) => ({ value, sub: '' })));
+  modelCombo.input.id = fieldId();
+  return [
+    el('div', { class: 'form-row' },
+      el('label', {}, t('settings.agentProgram')),
+      agentStatusLine(id),
+      el('div', { class: 'hint' }, t('settings.agentSignInHint', { label: agent.label, command: agent.signIn }))
+    ),
+    el('div', { class: 'form-row' },
+      el('label', { for: modelCombo.input.id }, t('settings.model')),
+      modelCombo.root,
+      el('div', { class: 'hint' }, t('settings.agentModelHint', { label: agent.label }))
+    ),
+    el('p', { class: 'hint', style: { marginBottom: '14px' } }, t('settings.agentHow', { label: agent.label })),
+  ];
+}
+
 function renderAPI() {
   const s = state.settings;
   const root = el('section', {}, el('h2', {}, t('settings.aiProvider')));
@@ -244,6 +335,11 @@ function renderAPI() {
   );
 
   const provider = PROVIDERS[s.activeAPI];
+  // A command-line agent has no key and no address: the user signs in with the program itself
+  if (isCliAgent(s.activeAPI)) {
+    root.append(...agentRows(s), connectionTestRow());
+    return root;
+  }
   let keySettled = () => {}; // assigned once the model picker exists below
   // Once typing settles, the model list refreshes in place
   root.append(apiKeyRow(s, s.activeAPI, () => keySettled()));
@@ -348,27 +444,7 @@ function renderAPI() {
     );
   }
 
-  // Connection test
-  const testBtn = el('button', { class: 'btn btn-primary' }, t('settings.testConnection'));
-  const testResult = el('span', { class: 'hint', style: { marginLeft: '10px' } });
-  testBtn.addEventListener('click', async () => {
-    testBtn.disabled = true;
-    testResult.textContent = t('settings.testing');
-    testResult.style.color = 'var(--text-dim)';
-    try {
-      await saveSettingsNow();
-      const result = await window.tavern.llm.test(apiConfig());
-      testResult.textContent = t('settings.connected', { ms: result.latencyMs, sample: result.sample.trim() });
-      testResult.style.color = 'var(--ok)';
-      devLog('INFO', t('settings.devlogTestOK', { ms: result.latencyMs }));
-    } catch (err) {
-      testResult.textContent = err.message;
-      testResult.style.color = 'var(--danger)';
-      devLog('ERR', t('settings.devlogTestFailed', { msg: err.message }));
-    }
-    testBtn.disabled = false;
-  });
-  root.append(el('div', { class: 'form-row', style: { marginTop: '18px' } }, testBtn, testResult));
+  root.append(connectionTestRow());
 
   return root;
 }
@@ -1305,7 +1381,57 @@ function renderDeveloper() {
           renderLog();
         },
       }, t('settings.clearLog'))
-    )
+    ),
+    ...agentSwitches()
   );
   return root;
+}
+
+/**
+ * Developer → Command-line agents: the two switches (kept by the main
+ * process, which asks the user in a dialog of its own before switching one
+ * on) and the programs that were found.
+ */
+function agentSwitches() {
+  const s = state.settings;
+  const current = () => s.cliAgents ?? { enabled: false, dataAccess: false };
+  const change = async (next) => {
+    try {
+      s.cliAgents = await window.tavern.agents.configure({ ...current(), ...next });
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+    // With the agents off, the provider cannot stay on one (the main process has already saved that)
+    if (!s.cliAgents.enabled && isCliAgent(s.activeAPI)) s.activeAPI = chatProviderIds()[0];
+    renderSettings();
+  };
+  const rows = [
+    el('h3', {}, t('settings.agents')),
+    el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('settings.agentsIntro')),
+    checkboxRow(t('settings.agentsEnable'), {
+      get: () => current().enabled,
+      set: (v) => change({ enabled: v }),
+      hint: t('settings.agentsEnableHint'),
+    }),
+  ];
+  if (!current().enabled) return rows;
+  const list = el('div', { class: 'document-list', style: { marginBottom: '14px' } });
+  for (const id of chatProviderIds().filter(isCliAgent)) {
+    list.append(
+      el('div', { class: 'list-row static' },
+        icon('terminal', 16),
+        el('div', { class: 'list-main' }, el('div', { class: 'list-title' }, PROVIDERS[id].label), agentStatusLine(id))
+      )
+    );
+  }
+  rows.push(
+    list,
+    checkboxRow(t('settings.agentsData'), {
+      get: () => current().dataAccess,
+      set: (v) => change({ dataAccess: v }),
+      hint: t('settings.agentsDataHint'),
+    }),
+    el('p', { class: 'hint' }, t('settings.agentsTerms'))
+  );
+  return rows;
 }

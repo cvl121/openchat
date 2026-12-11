@@ -153,6 +153,26 @@ test('memory: from switching it on to recalling conversations and documents', { 
     assert.ok(reply.extra.sources.some((s) => s.kind === 'chat' && s.ref === OLD_CHAT && s.seq === 1));
   });
 
+  await t.test('a button under a message says what it does when the pointer rests on it', async () => {
+    const hoverText = () => {
+      const tip = document.querySelector('.tooltip');
+      return tip && !tip.hidden ? tip.textContent : null;
+    };
+    await app.hover('.msg:not(.user) .msg-actions button');
+    assert.equal(await app.waitFor(hoverText, null, { what: 'the hover text' }), 'Copy');
+    // Every button under a message has such a text, and a name for a screen reader
+    const buttons = await app.evaluate(() =>
+      [...document.querySelectorAll('.msg-footer button')].map((b) => ({ tip: b.dataset.tip ?? b.getAttribute('title') ?? '', name: b.getAttribute('aria-label') ?? '' }))
+    );
+    assert.ok(buttons.length >= 6);
+    assert.deepEqual(buttons.filter((b) => !b.tip || !b.name), []);
+    // The neighbouring button answers at once, and the text goes when the pointer does
+    await app.hover('.msg:not(.user) .msg-actions button:nth-child(2)');
+    assert.equal(await app.waitFor(() => (document.querySelector('.tooltip').textContent === 'Edit' ? 'Edit' : null), null, { what: 'the next hover text' }), 'Edit');
+    await app.hover('#chat-input');
+    await app.waitFor(() => document.querySelector('.tooltip').hidden, null, { what: 'the hover text to go' });
+  });
+
   await t.test('a follow-up is not handed the messages its own prompt already carries', async () => {
     await app.evaluate(() => window.tavern.memory.sync()); // this conversation is in the index now
     const request = await ask('Remind me: what was the zebra-crossing decision about Flyway?', 'The same as before.');
@@ -217,7 +237,7 @@ test('memory: from switching it on to recalling conversations and documents', { 
   });
 
   await t.test('a deleted conversation is not recalled again', async () => {
-    await app.evaluate(() => window.tavern.chats.delete('Assistant', 'Assistant - 2026-10-01@09h00m00s-bbbb2222.jsonl'));
+    await app.evaluate(() => window.tavern.chats.delete('Assistant - 2026-10-01@09h00m00s-bbbb2222.jsonl'));
     const hits = await app.evaluate(() => window.tavern.memory.search({ query: 'where do the heliotrope seedlings go' }));
     assert.ok(hits.every((h) => h.title !== 'Garden plans'), JSON.stringify(hits));
   });

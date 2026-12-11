@@ -22,15 +22,17 @@ contextBridge.exposeInMainWorld('tavern', {
     discardStoredKeys: () => invoke('settings:discardStoredKeys'),
   },
   chats: {
-    list: (charName) => invoke('chats:list', charName),
-    create: (charName, userName) => invoke('chats:create', charName, userName),
-    load: (charName, file) => invoke('chats:load', charName, file),
-    append: (charName, file, msg) => invoke('chats:append', charName, file, msg),
-    rewrite: (charName, file, meta, msgs) => invoke('chats:rewrite', charName, file, meta, msgs),
-    delete: (charName, file) => invoke('chats:delete', charName, file),
-    search: (query, charName) => invoke('chats:search', query, charName),
-    export: (charName, file, format) => invoke('chats:export', charName, file, format),
-    import: (charName, sourcePath) => invoke('chats:import', charName, sourcePath),
+    // Conversations, each named by its file. All of them are the assistant's:
+    // the main process decides the folder.
+    list: () => invoke('chats:list'),
+    create: (userName) => invoke('chats:create', userName),
+    load: (file) => invoke('chats:load', file),
+    append: (file, msg) => invoke('chats:append', file, msg),
+    rewrite: (file, meta, msgs) => invoke('chats:rewrite', file, meta, msgs),
+    delete: (file) => invoke('chats:delete', file),
+    search: (query) => invoke('chats:search', query),
+    export: (file, format) => invoke('chats:export', file, format),
+    import: (sourcePath) => invoke('chats:import', sourcePath),
   },
   presets: {
     list: () => invoke('presets:list'),
@@ -68,6 +70,12 @@ contextBridge.exposeInMainWorld('tavern', {
     documentExtensions: () => invoke('memory:documentExtensions'),
     addDocuments: (paths) => invoke('memory:addDocuments', paths),
     removeDocument: (file) => invoke('memory:removeDocument', file),
+  },
+  agents: {
+    // Command-line agents (Claude Code, Codex CLI): the switches and which programs were found
+    status: () => invoke('agents:status'),
+    // Ask for the switches to change; switching one on is confirmed by the user in a native dialog
+    configure: (next) => invoke('agents:configure', next),
   },
   openrouter: {
     // Browser sign-in; resolves to the API key OpenRouter issues for this app

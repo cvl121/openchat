@@ -13,7 +13,6 @@ import {
 
 function reset(settings = {}) {
   state.settings = { userName: 'Fallback', ...settings };
-  state.selectedCharacter = null;
   state.currentChat = null;
   state.undoStack = [];
 }

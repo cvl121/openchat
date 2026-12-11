@@ -60,7 +60,7 @@ Switch in **Settings → General → User Mode**.
 | Stop sequences, seed, context size | | ✓ |
 | **Generation presets** (save/load, SillyTavern import/export) | | ✓ |
 | Base URL overrides (proxies, OpenAI-compatible endpoints) | | ✓ |
-| Developer mode (live API request/response log) | | ✓ |
+| Developer mode (live API request/response log, command-line agents) | | ✓ |
 
 Regular mode is the default — everything works out of the box with sensible parameters. Advanced mode is for users who want to tune exactly how the AI responds.
 
@@ -76,6 +76,21 @@ Regular mode is the default — everything works out of the box with sensible pa
 | [NovelAI](https://novelai.net) | Persistent API token | Image generation only (the image button): NAI Diffusion V3–V5 models with size/steps/sampler/guidance options, Anlas balance shown in Settings → Images. Pair it with any chat provider above. |
 
 All requests run in the Electron main process (no CORS issues) and stream. Rate limits and server errors retry automatically with backoff; a stalled stream times out after two minutes. OpenAI reasoning models (o-series, GPT-5) get their parameter quirks (`max_completion_tokens`, unsupported sampler settings omitted) handled for you. Use **Settings → API → Test Connection** to verify a key with a tiny request.
+
+### Command-line agents (Claude Code, Codex CLI)
+
+If you have [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://developers.openai.com/codex/cli) installed and signed in, OpenChat can ask it for replies in place of an API key. Switch it on under Settings → Developer (Advanced mode, with Developer mode on), confirm, then pick the program as the provider under Settings → API.
+
+What OpenChat does, and does not do:
+
+- It starts the program you installed, exactly as its maker published it, with documented options. It does not ship, modify or wrap a copy.
+- It never reads, stores or forwards the program's sign-in. You sign in with the program itself, in a terminal (`claude`, `codex login`); usage is on your own account with its maker, under their terms.
+- It asks for a reply only. Claude Code is started with no tools at all. Codex CLI is started in its read-only sandbox.
+- The conversation stays in OpenChat and is handed over in full on each turn, so edit, regenerate, branch and memory work as with any provider. Sampling settings and attachments do not apply.
+
+A second switch lets the program read (never change) your document library and your conversations. Claude Code is then given three reading tools, confined to those two folders. Codex CLI's read-only sandbox is set by Codex, not by OpenChat: OpenChat cannot narrow what it reads.
+
+Both switches are off by default and each asks you to confirm in a system dialog. Whether a subscription plan covers this kind of use is between you and the program's maker; see [Anthropic's](https://code.claude.com/docs/en/legal-and-compliance) and [OpenAI's](https://openai.com/policies/) terms.
 
 ## Getting Started
 
@@ -135,6 +150,7 @@ Everything lives in Electron's user-data directory — macOS: `~/Library/Applica
 | Settings & API keys | JSON — keys encrypted at rest via the OS credential store (macOS Keychain, Windows DPAPI, Linux Secret Service/keyring); stored in plain text if no credential store is available | `user/settings.json` |
 | Presets | JSON | `presets/` |
 | Uploads & generated images | Original files | `uploads/` |
+| Command-line agent workspace | An empty folder the programs are started in | `agent-workspace/` |
 
 ## Not (Yet) Implemented
 

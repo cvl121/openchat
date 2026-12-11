@@ -152,7 +152,8 @@ test('chats: create, append, rewrite, list, search', async () => {
   const hits = await searchChats('hello', 'Hero');
   assert.equal(hits.length, 1);
   assert.equal(hits[0].index, 0);
-  assert.equal(hits[0].folder, 'Hero'); // the directory, whatever the header says
+  assert.equal(hits[0].file, chat.file);
+  assert.equal(hits[0].title, ''); // the conversation's own title, when it has one
   // Without a folder name nothing is searched: there is no "every folder" scope
   assert.deepEqual(await searchChats('hello'), []);
   assert.deepEqual(await searchChats('hello', null), []);
@@ -729,4 +730,38 @@ test('settings: recall is off until turned on, and its options survive an older 
   saveSettings(settings);
   assert.deepEqual(loadSettings().memory, { enabled: true, conversations: true, documents: true });
   fs.rmSync(path.join(tmp, 'user', 'settings.json'), { force: true });
+});
+
+test('a conversation deleted and then brought back by a data folder import takes writes again', async () => {
+  // The delete leaves a marker so that a reply still streaming cannot bring
+  // the file back; the import must take that marker off, or every later
+  // message would be dropped without a word
+  const chat = createChat('Assistant', 'User');
+  await appendMessage('Assistant', chat.file, { name: 'User', is_user: true, mes: 'before', send_date: '' });
+  const src = fs.mkdtempSync(path.join(os.tmpdir(), 'etavern-import-back-'));
+  try {
+    fs.mkdirSync(path.join(src, 'chats', 'Assistant'), { recursive: true });
+    fs.copyFileSync(path.join(tmp, 'chats', 'Assistant', chat.file), path.join(src, 'chats', 'Assistant', chat.file));
+    await deleteChat('Assistant', chat.file);
+    await appendMessage('Assistant', chat.file, { name: 'User', is_user: true, mes: 'dropped', send_date: '' });
+    assert.ok(!fs.existsSync(path.join(tmp, 'chats', 'Assistant', chat.file)));
+
+    assert.equal((await importDataFolder(src)).chats, 1);
+    await appendMessage('Assistant', chat.file, { name: 'User', is_user: true, mes: 'after', send_date: '' });
+    assert.deepEqual((await loadChat('Assistant', chat.file)).messages.map((m) => m.mes), ['before', 'after']);
+    assert.equal((await listChats('Assistant')).find((c) => c.file === chat.file).messageCount, 2);
+  } finally {
+    fs.rmSync(src, { recursive: true, force: true });
+    await deleteChat('Assistant', chat.file);
+  }
+});
+
+test('a conversation file is one whatever the case of its extension', async () => {
+  const dir = path.join(tmp, 'chats', 'Cased');
+  fs.mkdirSync(dir, { recursive: true });
+  const header = JSON.stringify({ user_name: 'User', character_name: 'Cased', title: 'Upper' });
+  fs.writeFileSync(path.join(dir, 'Old.JSONL'), `${header}\n${JSON.stringify({ name: 'User', is_user: true, mes: 'quokka', send_date: '' })}\n`);
+  assert.deepEqual((await listChats('Cased')).map((c) => c.file), ['Old.JSONL']);
+  const hits = await searchChats('quokka', 'Cased');
+  assert.deepEqual(hits.map((h) => [h.file, h.title]), [['Old.JSONL', 'Upper']]);
 });

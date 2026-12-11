@@ -12,9 +12,9 @@ import {
   initChat,
   renderChat,
   clearRenderCache,
-  enterChatMode,
+  openLatestConversation,
   refreshConversations,
-  selectConversation,
+  openConversation,
   deleteConversation,
   renameConversation,
   newChat,
@@ -28,6 +28,7 @@ import {
 import { initSettings, renderSettings, showSettingsSection } from './views/settings.js';
 import { signInControl } from './openrouterSignIn.js';
 import { icon } from './icons.js';
+import { initTooltips } from './tooltips.js';
 
 const VIEWS = {
   chat: renderChat,
@@ -239,7 +240,7 @@ function bindShortcuts() {
       if (inChat && !e.repeat) newChat();
     } else if (key === 'f') {
       e.preventDefault();
-      if (inChat && state.selectedCharacter) openSearch();
+      if (inChat) openSearch();
     } else if (key === 'h' && e.shiftKey) {
       e.preventDefault();
       if (inChat) openHistory();
@@ -398,7 +399,7 @@ function bindMenuEvents() {
   const onMenu = (channel, action) => window.tavern.on(channel, () => !isModalOpen() && action());
   onMenu('menu:newChat', () => inChat() && newChat());
   onMenu('menu:settings', () => navigate('settings'));
-  onMenu('menu:search', () => inChat() && state.selectedCharacter && openSearch());
+  onMenu('menu:search', () => inChat() && openSearch());
   onMenu('menu:history', () => inChat() && openHistory());
   onMenu('menu:regenerate', () => inChat() && regenerateLast());
   window.tavern.on('updates:available', showUpdateBanner);
@@ -413,7 +414,7 @@ async function main() {
   const common = {
     navigate,
     renderSidebar,
-    selectConversation,
+    openConversation,
     deleteConversation,
     renameConversation,
     newChat,
@@ -434,6 +435,7 @@ async function main() {
   initSettings(common);
 
   bindShortcuts();
+  initTooltips();
   bindMenuEvents();
 
   // A handler that rejects with nothing awaiting it would otherwise fail
@@ -454,7 +456,7 @@ async function main() {
   });
 
   state.view = 'chat';
-  await enterChatMode();
+  await openLatestConversation();
   renderSidebar();
 
   if (!state.settings.onboardingComplete) showOnboarding();
