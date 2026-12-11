@@ -216,42 +216,48 @@ function openDatabase() {
   fs.mkdirSync(indexDir(), { recursive: true });
   const open = () => {
     const handle = new sqlite.DatabaseSync(dbPath());
-    handle.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
-    handle.exec(`
-      CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-      CREATE TABLE IF NOT EXISTS sources(
-        id INTEGER PRIMARY KEY,
-        kind TEXT NOT NULL,
-        ref TEXT NOT NULL,
-        title TEXT NOT NULL DEFAULT '',
-        size INTEGER NOT NULL DEFAULT 0,
-        mtime REAL NOT NULL DEFAULT 0,
-        tail TEXT NOT NULL DEFAULT '',
-        next_seq INTEGER NOT NULL DEFAULT 0,
-        UNIQUE(kind, ref)
-      );
-      CREATE TABLE IF NOT EXISTS chunks(
-        id INTEGER PRIMARY KEY,
-        source_id INTEGER NOT NULL,
-        seq INTEGER NOT NULL,
-        part INTEGER NOT NULL,
-        role TEXT NOT NULL DEFAULT '',
-        date TEXT NOT NULL DEFAULT '',
-        body TEXT NOT NULL,
-        raw TEXT,
-        lead INTEGER NOT NULL DEFAULT 0
-      );
-      CREATE INDEX IF NOT EXISTS chunks_source ON chunks(source_id, seq, part);
-      CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
-        body, content='chunks', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2'
-      );
-    `);
-    const version = handle.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value;
-    if (version && version !== SCHEMA_VERSION) {
-      handle.close();
-      throw new Error('schema changed');
+    try {
+      handle.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+      handle.exec(`
+        CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE IF NOT EXISTS sources(
+          id INTEGER PRIMARY KEY,
+          kind TEXT NOT NULL,
+          ref TEXT NOT NULL,
+          title TEXT NOT NULL DEFAULT '',
+          size INTEGER NOT NULL DEFAULT 0,
+          mtime REAL NOT NULL DEFAULT 0,
+          tail TEXT NOT NULL DEFAULT '',
+          next_seq INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(kind, ref)
+        );
+        CREATE TABLE IF NOT EXISTS chunks(
+          id INTEGER PRIMARY KEY,
+          source_id INTEGER NOT NULL,
+          seq INTEGER NOT NULL,
+          part INTEGER NOT NULL,
+          role TEXT NOT NULL DEFAULT '',
+          date TEXT NOT NULL DEFAULT '',
+          body TEXT NOT NULL,
+          raw TEXT,
+          lead INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS chunks_source ON chunks(source_id, seq, part);
+        CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+          body, content='chunks', content_rowid='id', tokenize='porter unicode61 remove_diacritics 2'
+        );
+      `);
+      const version = handle.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value;
+      if (version && version !== SCHEMA_VERSION) throw new Error('schema changed');
+      handle.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema', ?)").run(SCHEMA_VERSION);
+    } catch (err) {
+      // Not usable (damaged, or another version's): let go of the file
+      // before it is replaced. Windows will not delete a file that is open.
+      try {
+        handle.close();
+      } catch {}
+      throw err;
     }
-    handle.prepare("INSERT OR REPLACE INTO meta(key, value) VALUES ('schema', ?)").run(SCHEMA_VERSION);
     return handle;
   };
   try {
@@ -265,7 +271,8 @@ function openDatabase() {
 }
 
 function removeDatabaseFiles() {
-  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath() + suffix, { force: true });
+  // Retried: on Windows a file just closed can stay locked for a moment (a virus scanner, the indexer)
+  for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath() + suffix, { force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 function database() {
