@@ -191,7 +191,7 @@ export const DEFAULT_SETTINGS = {
   lastSeenVersion: '', // last app version launched; drives the What's New dialog
   chatSystemPrompt: '', // the assistant's system prompt ('' = built-in default)
   requestImageOutput: false, // ask the chat model itself for image responses (advanced)
-  // Dedicated image generation (🎨 button): provider '' = same as chat.
+  // Dedicated image generation (the image button): provider '' = same as chat.
   // Per-provider options live alongside, keyed by provider id.
   imageGen: { enabled: false, provider: '', model: '', novelai: { ...NOVELAI_DEFAULTS } },
   // Summarize older messages so long chats stop resending the full history
@@ -217,7 +217,7 @@ export const DEFAULT_SETTINGS = {
   // carry quote/action/narrative colours here; they are no longer used.
   chatStyle: { fontSize: 14 },
   sendOnEnter: true,
-  textButtons: false, // short text labels instead of emoji/glyph icon buttons
+  textButtons: false, // short text labels instead of icon buttons
   unreadConversations: {}, // "CharName/chatfile.jsonl" -> true (reply finished while backgrounded)
   modelContextCache: {}, // "provider|modelId" -> advertised max context (0 = provider doesn't report one)
   modelPricingCache: {}, // "provider|modelId" -> {inPerM, outPerM} USD per million tokens

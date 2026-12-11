@@ -225,7 +225,7 @@ export function apiConfig(override = null) {
   };
 }
 
-/** Config for the 🎨 image-generation button: dedicated provider/model, or the chat one. */
+/** Config for the image-generation button: dedicated provider/model, or the chat one. */
 export function imageApiConfig() {
   const s = state.settings;
   const provider = s.imageGen?.provider || s.activeAPI;
@@ -250,7 +250,7 @@ export function imageProviderId() {
 /**
  * Whether image generation is on AND its provider can draw. "Same as chat"
  * with a chat provider that has no image output would send the prompt to a
- * text model and get prose back, so the 🎨 button treats that as unavailable.
+ * text model and get prose back, so the image button treats that as unavailable.
  */
 export function imageGenAvailable() {
   return !!state.settings?.imageGen?.enabled && !!PROVIDERS[imageProviderId()]?.imageGen;

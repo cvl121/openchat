@@ -7,7 +7,7 @@
 // keyURL (where to get a key), authURL (the provider's browser sign-in page,
 // for providers that can hand this app a key without the user pasting one),
 // imageGen (selectable as the dedicated image
-// provider for the 🎨 button), imageOnly (generates images but cannot chat —
+// provider for the image button), imageOnly (generates images but cannot chat —
 // hidden from the chat-provider pickers, keyed from the Image Generation
 // settings group instead), pdfInput (attached PDFs are sent to the model as
 // files; elsewhere the model only learns the file's name).

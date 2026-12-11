@@ -12,28 +12,28 @@ export const WHATS_NEW = [
     version: '0.9.12',
     items: {
       en: [
-        'New: NovelAI is an image provider. Pick it under Settings → Images, paste a Persistent API Token, and the 🎨 button draws with NAI Diffusion V3–V5; your Anlas balance shows next to the key.',
+        'New: NovelAI is an image provider. Pick it under Settings → Images, paste a Persistent API Token, and the image button draws with NAI Diffusion V3–V5; your Anlas balance shows next to the key.',
         'New: NovelAI image options — canvas size, steps, prompt guidance, sampler, and undesired content — live on the same page, with the free-tier defaults preselected.',
         'New: set a character’s world lore books and persona right in the character editor (“Defaults for this character”) instead of hunting for the character on each book or persona page.',
         'Changed: Settings are regrouped — Images has its own page, and Appearance gathers theme, scale, fonts, and chat text colors; General keeps only behavior options.',
         'Polish: switching image providers clears a model id from the previous provider, and mistyped image models are flagged before the first send.',
       ],
       es: [
-        'Nuevo: NovelAI como proveedor de imágenes. Elígelo en Ajustes → Imágenes, pega un Persistent API Token y el botón 🎨 dibuja con NAI Diffusion V3–V5; tu saldo de Anlas aparece junto a la clave.',
+        'Nuevo: NovelAI como proveedor de imágenes. Elígelo en Ajustes → Imágenes, pega un Persistent API Token y el botón de imagen dibuja con NAI Diffusion V3–V5; tu saldo de Anlas aparece junto a la clave.',
         'Nuevo: opciones de imagen de NovelAI — tamaño, pasos, guía del prompt, sampler y contenido no deseado — en la misma página, con los valores gratuitos preseleccionados.',
         'Nuevo: asigna los libros de lore y la persona de un personaje directamente en el editor de personajes («Valores por defecto de este personaje») sin buscar al personaje en cada libro o persona.',
         'Cambio: los Ajustes se reagrupan — Imágenes tiene su propia página, Apariencia reúne tema, escala, fuentes y colores del texto del chat, y General conserva solo las opciones de comportamiento.',
         'Pulido: cambiar de proveedor de imágenes borra el modelo del proveedor anterior, y los modelos de imagen mal escritos se avisan antes del primer envío.',
       ],
       'zh-CN': [
-        '新增：NovelAI 成为图像提供商。在设置 → 图像中选择它，粘贴 Persistent API Token，🎨 按钮即可用 NAI Diffusion V3–V5 绘图；Anlas 余额显示在密钥旁。',
+        '新增：NovelAI 成为图像提供商。在设置 → 图像中选择它，粘贴 Persistent API Token，图像按钮即可用 NAI Diffusion V3–V5 绘图；Anlas 余额显示在密钥旁。',
         '新增：NovelAI 图像选项 — 尺寸、步数、提示词引导、采样器和不良内容 — 位于同一页面，并预选免费档位的默认值。',
         '新增：直接在角色编辑器中（「此角色的默认设置」）为角色设置世界书和用户角色，无需再到每本世界书或用户角色页面里寻找该角色。',
         '变更：设置重新分组 — 图像拥有独立页面，外观集中了主题、缩放、字体和聊天文字颜色，常规只保留行为选项。',
         '打磨：切换图像提供商会清除上一个提供商的模型 ID，拼错的图像模型会在首次发送前得到提示。',
       ],
       ja: [
-        '新機能：NovelAI が画像プロバイダーになりました。設定 → 画像で選び、Persistent API Token を貼り付けると 🎨 ボタンが NAI Diffusion V3–V5 で描画します。Anlas 残高はキーの横に表示されます。',
+        '新機能：NovelAI が画像プロバイダーになりました。設定 → 画像で選び、Persistent API Token を貼り付けると画像ボタンが NAI Diffusion V3–V5 で描画します。Anlas 残高はキーの横に表示されます。',
         '新機能：NovelAI の画像オプション — サイズ、ステップ数、プロンプトガイダンス、サンプラー、除外コンテンツ — を同じページで設定できます。無料枠の既定値が選択済みです。',
         '新機能：キャラクターのワールドロアブックとペルソナを、各ブックやペルソナのページで探し回らずに、キャラクターエディタ内（「このキャラクターの既定設定」）で直接設定できます。',
         '変更：設定を整理しました — 画像は独自のページに、外観にはテーマ・拡大率・フォント・チャット文字色をまとめ、一般には動作に関する項目だけを残しました。',
@@ -45,7 +45,7 @@ export const WHATS_NEW = [
     version: '0.9.11',
     items: {
       en: [
-        'New: "Text labels instead of icon buttons" (Settings → General) swaps every emoji button — copy, edit, attach, search, history and the rest — for short text labels.',
+        'New: "Text labels instead of icon buttons" (Settings → General) swaps every icon button — copy, edit, attach, search, history and the rest — for short text labels.',
         'Fixed: long conversations scroll smoothly again — the scrollbar no longer stutters or jumps when you drag it or scroll up on a trackpad.',
         'Fixed: text typed into the message box now survives a trip to Settings, Characters, or any other view.',
         'Fixed: sending twice quickly, or switching conversations right after sending, no longer starts a second reply or drops the reply into the wrong conversation.',
@@ -56,7 +56,7 @@ export const WHATS_NEW = [
         'Polish: keyboard access for conversation rows, cards, and menus; Escape closes one dialog at a time; correct singular/plural counts; light-theme contrast fixes; a hint when a chat is empty; ⌘Z undo works from an empty input; shortcut hints show Ctrl on Windows and Linux.',
       ],
       es: [
-        'Nuevo: «Etiquetas de texto en lugar de botones con iconos» (Ajustes → General) sustituye todos los botones con emoji — copiar, editar, adjuntar, buscar, historial y demás — por etiquetas de texto cortas.',
+        'Nuevo: «Etiquetas de texto en lugar de botones con iconos» (Ajustes → General) sustituye todos los botones con iconos — copiar, editar, adjuntar, buscar, historial y demás — por etiquetas de texto cortas.',
         'Corregido: las conversaciones largas vuelven a desplazarse con fluidez — la barra de desplazamiento ya no tartamudea ni salta al arrastrarla o al subir con el trackpad.',
         'Corregido: el texto escrito en el cuadro de mensaje ahora sobrevive a una visita a Ajustes, Personajes o cualquier otra vista.',
         'Corregido: enviar dos veces seguidas, o cambiar de conversación justo después de enviar, ya no inicia una segunda respuesta ni la deja en la conversación equivocada.',
@@ -67,7 +67,7 @@ export const WHATS_NEW = [
         'Pulido: acceso por teclado a filas de conversación, tarjetas y menús; Escape cierra un diálogo a la vez; singular y plural correctos; mejoras de contraste en el tema claro; un aviso cuando un chat está vacío; ⌘Z deshace desde un cuadro vacío; los atajos muestran Ctrl en Windows y Linux.',
       ],
       'zh-CN': [
-        '新增：「使用文字标签代替图标按钮」（设置 → 常规）将所有表情按钮 — 复制、编辑、附件、搜索、历史等 — 替换为简短的文字标签。',
+        '新增：「使用文字标签代替图标按钮」（设置 → 常规）将所有图标按钮 — 复制、编辑、附件、搜索、历史等 — 替换为简短的文字标签。',
         '修复：长对话再次流畅滚动 — 拖动滚动条或用触控板向上滚动时不再卡顿或跳动。',
         '修复：输入框中的文字在前往设置、角色或其他视图后不再丢失。',
         '修复：快速连发两次，或发送后立即切换对话，不再产生第二条回复或把回复放进错误的对话。',
@@ -78,7 +78,7 @@ export const WHATS_NEW = [
         '打磨：对话行、卡片和菜单支持键盘操作；Escape 每次只关闭一个对话框；正确的单复数计数；浅色主题对比度修正；聊天为空时显示提示；输入框为空时 ⌘Z 可撤销；快捷键提示在 Windows 和 Linux 上显示 Ctrl。',
       ],
       ja: [
-        '新機能：「アイコンボタンの代わりにテキストラベルを表示」（設定 → 一般）で、コピー・編集・添付・検索・履歴などすべての絵文字ボタンを短いテキストラベルに置き換えられます。',
+        '新機能：「アイコンボタンの代わりにテキストラベルを表示」（設定 → 一般）で、コピー・編集・添付・検索・履歴などすべてのアイコンボタンを短いテキストラベルに置き換えられます。',
         '修正：長い会話が再びなめらかにスクロールするようになりました — スクロールバーをドラッグしたりトラックパッドで上へスクロールしても、もたついたり飛んだりしません。',
         '修正：メッセージ欄に入力した文字が、設定やキャラクターなど他の画面へ移動しても消えなくなりました。',
         '修正：素早く2回送信したり、送信直後に会話を切り替えても、2つ目の返信が始まったり別の会話に返信が入ったりしなくなりました。',
@@ -94,16 +94,16 @@ export const WHATS_NEW = [
     version: '0.9.10',
     items: {
       en: [
-        'Fixed: collapsing the 💭 thinking block while a response streams now works reliably every time — fast token streams could previously swallow the click before it registered.',
+        'Fixed: collapsing the thinking block while a response streams now works reliably every time — fast token streams could previously swallow the click before it registered.',
       ],
       es: [
-        'Corregido: plegar el bloque de pensamiento 💭 mientras se transmite una respuesta ahora funciona de forma fiable siempre — antes, los flujos rápidos de tokens podían tragarse el clic antes de registrarse.',
+        'Corregido: plegar el bloque de pensamiento mientras se transmite una respuesta ahora funciona de forma fiable siempre — antes, los flujos rápidos de tokens podían tragarse el clic antes de registrarse.',
       ],
       'zh-CN': [
-        '修复：在回复流式生成期间折叠 💭 思考区块现在每次都可靠生效 — 此前较快的 token 流可能在点击生效前将其吞掉。',
+        '修复：在回复流式生成期间折叠思考区块现在每次都可靠生效 — 此前较快的 token 流可能在点击生效前将其吞掉。',
       ],
       ja: [
-        '修正：返信のストリーミング中に 💭 思考ブロックを折りたたむ操作が毎回確実に効くようになりました — 以前は高速なトークンストリームがクリックを取りこぼすことがありました。',
+        '修正：返信のストリーミング中に思考ブロックを折りたたむ操作が毎回確実に効くようになりました — 以前は高速なトークンストリームがクリックを取りこぼすことがありました。',
       ],
     },
   },
@@ -128,25 +128,25 @@ export const WHATS_NEW = [
     version: '0.9.8',
     items: {
       en: [
-        'The 💭 thinking block is now fully usable while the model is still thinking: scroll through it freely (it holds your place, and follows the newest text when you’re at the bottom), collapse or expand it mid-stream and it stays that way — reopening jumps back to the live tail.',
+        'The thinking block is now fully usable while the model is still thinking: scroll through it freely (it holds your place, and follows the newest text when you’re at the bottom), collapse or expand it mid-stream and it stays that way — reopening jumps back to the live tail.',
         'New "Show thinking" setting (Settings → Generation) hides reasoning-model thinking entirely if you’d rather not see it — the usual typing dots show while the model thinks, and the reply appears as normal.',
         'The sidebar collapse button now stays put in the top-left when you hide the sidebar — like other chat apps — instead of dropping down into the header.',
         'The bottom-left navigation box now lines up exactly with the message box, so the bottom of the window reads as one clean row.',
       ],
       es: [
-        'El bloque de pensamiento 💭 ahora es totalmente usable mientras el modelo sigue pensando: desplázate por él libremente (mantiene tu posición y sigue el texto más reciente cuando estás al final), pliégalo o expándelo en plena transmisión y así se queda — al reabrirlo vuelve al final en vivo.',
+        'El bloque de pensamiento ahora es totalmente usable mientras el modelo sigue pensando: desplázate por él libremente (mantiene tu posición y sigue el texto más reciente cuando estás al final), pliégalo o expándelo en plena transmisión y así se queda — al reabrirlo vuelve al final en vivo.',
         'Nuevo ajuste «Mostrar el pensamiento» (Ajustes → Generación) que oculta por completo el pensamiento de los modelos de razonamiento si prefieres no verlo — se muestran los puntos habituales mientras el modelo piensa, y la respuesta aparece con normalidad.',
         'El botón de plegar la barra lateral ahora se queda fijo arriba a la izquierda al ocultar la barra — como en otras apps de chat — en lugar de bajar a la cabecera.',
         'El cuadro de navegación inferior izquierdo ahora se alinea exactamente con el cuadro de mensaje, así que la parte inferior de la ventana se ve como una sola fila limpia.',
       ],
       'zh-CN': [
-        '💭 思考区块在模型思考期间现已完全可用：可以自由滚动（保持你的位置，滚到底部时跟随最新文本），流式生成中折叠或展开都会保持原样 — 重新展开时会跳回实时末尾。',
+        '思考区块在模型思考期间现已完全可用：可以自由滚动（保持你的位置，滚到底部时跟随最新文本），流式生成中折叠或展开都会保持原样 — 重新展开时会跳回实时末尾。',
         '新增「显示思考过程」设置（设置 → 生成）：如果不想看到推理模型的思考，可将其完全隐藏 — 模型思考时显示常规的输入圆点，回复照常出现。',
         '隐藏侧边栏时，折叠按钮现在固定停留在左上角 — 与其他聊天应用一致 — 而不再下移到页眉中。',
         '左下角的导航框现在与消息输入框精确对齐，窗口底部看起来是整齐的一行。',
       ],
       ja: [
-        '💭 思考ブロックがモデルの思考中でも完全に操作可能に：自由にスクロールでき（位置を保持し、最下部にいるときは最新のテキストに追従）、ストリーミング中に折りたたみ・展開してもその状態が維持されます — 再展開するとライブの末尾に戻ります。',
+        '思考ブロックがモデルの思考中でも完全に操作可能に：自由にスクロールでき（位置を保持し、最下部にいるときは最新のテキストに追従）、ストリーミング中に折りたたみ・展開してもその状態が維持されます — 再展開するとライブの末尾に戻ります。',
         '新しい「思考を表示」設定（設定 → 生成）：推論モデルの思考を見たくない場合は完全に非表示にできます — 思考中はいつものドットが表示され、返信は通常どおり届きます。',
         'サイドバーを隠したとき、折りたたみボタンが左上に固定されたままになりました — 他のチャットアプリと同様で、ヘッダーに降りてくることはありません。',
         '左下のナビゲーションボックスがメッセージ入力欄とぴったり揃い、ウィンドウの下部がきれいな一列に見えるようになりました。',
@@ -190,22 +190,22 @@ export const WHATS_NEW = [
     version: '0.9.6',
     items: {
       en: [
-        'Reasoning models (GLM, DeepSeek R1, o-series) no longer look stuck: their thinking now streams live into a collapsible 💭 block above the reply, so you can watch — or stop — a long think instead of staring at dots.',
+        'Reasoning models (GLM, DeepSeek R1, o-series) no longer look stuck: their thinking now streams live into a collapsible block above the reply, so you can watch — or stop — a long think instead of staring at dots.',
         'New Reasoning Effort setting (Settings → Generation): keep the model default, cap thinking at low/medium/high, or turn it off where the model allows.',
         'If a model spends its entire response budget thinking and produces no reply, the app now says exactly that — with its thoughts kept visible — instead of showing a mysteriously empty message.',
       ],
       es: [
-        'Los modelos de razonamiento (GLM, DeepSeek R1, serie o) ya no parecen colgados: su pensamiento se transmite en vivo en un bloque 💭 plegable encima de la respuesta, para que puedas observar — o detener — un pensamiento largo en lugar de mirar puntos suspensivos.',
+        'Los modelos de razonamiento (GLM, DeepSeek R1, serie o) ya no parecen colgados: su pensamiento se transmite en vivo en un bloque plegable encima de la respuesta, para que puedas observar — o detener — un pensamiento largo en lugar de mirar puntos suspensivos.',
         'Nuevo ajuste Esfuerzo de razonamiento (Ajustes → Generación): mantén el valor predeterminado del modelo, limita el pensamiento a bajo/medio/alto, o desactívalo donde el modelo lo permita.',
         'Si un modelo gasta todo su presupuesto de respuesta pensando y no produce ninguna respuesta, la app ahora lo dice claramente — manteniendo sus pensamientos visibles — en lugar de mostrar un mensaje misteriosamente vacío.',
       ],
       'zh-CN': [
-        '推理模型（GLM、DeepSeek R1、o 系列）不再像卡住了一样：思考过程会实时显示在回复上方的可折叠 💭 区块中，你可以观看 — 或中止 — 长时间的思考，而不是干等省略号。',
+        '推理模型（GLM、DeepSeek R1、o 系列）不再像卡住了一样：思考过程会实时显示在回复上方的可折叠区块中，你可以观看 — 或中止 — 长时间的思考，而不是干等省略号。',
         '新增推理强度设置（设置 → 生成）：保持模型默认、将思考限制为低/中/高，或在模型支持时关闭。',
         '如果模型把全部回复预算都用于思考而没有生成回复，应用现在会明确说明 — 并保留其思考内容可见 — 而不是显示一条莫名其妙的空消息。',
       ],
       ja: [
-        '推論モデル（GLM、DeepSeek R1、o シリーズ）が固まって見える問題を解消：思考が返信の上の折りたたみ可能な 💭 ブロックにライブ表示されるので、長い思考を眺める — または停止する — ことができます。',
+        '推論モデル（GLM、DeepSeek R1、o シリーズ）が固まって見える問題を解消：思考が返信の上の折りたたみ可能なブロックにライブ表示されるので、長い思考を眺める — または停止する — ことができます。',
         '新しい「推論の深さ」設定（設定 → 生成）：モデルの既定のまま、低/中/高で思考を制限、または対応モデルではオフにできます。',
         'モデルが応答予算のすべてを思考に費やして返答を生成しなかった場合、謎の空メッセージではなく、その旨をはっきり表示します — 思考内容も見えるまま残ります。',
       ],
@@ -349,22 +349,22 @@ export const WHATS_NEW = [
     items: {
       en: [
         'The entire UI now speaks English, Spanish, Simplified Chinese, and Japanese — switch in the settings.',
-        'Generate images with the 🎨 button, powered by a dedicated image model.',
+        'Generate images with the image button, powered by a dedicated image model.',
         'Long chats stay fast: older messages are summarized automatically in the background.',
       ],
       es: [
         'La interfaz ahora está disponible en inglés, español, chino simplificado y japonés — cámbialo en los ajustes.',
-        'Genera imágenes con el botón 🎨, con un modelo de imagen dedicado.',
+        'Genera imágenes con el botón de imagen, con un modelo de imagen dedicado.',
         'Los chats largos siguen siendo rápidos: los mensajes antiguos se resumen automáticamente en segundo plano.',
       ],
       'zh-CN': [
         '界面现已支持英语、西班牙语、简体中文和日语，可在设置中切换。',
-        '使用 🎨 按钮生成图片，由专用图像模型驱动。',
+        '使用图像按钮生成图片，由专用图像模型驱动。',
         '长对话保持流畅：较早的消息会在后台自动压缩为摘要。',
       ],
       ja: [
         'UI が英語・スペイン語・簡体字中国語・日本語に対応しました。設定から切り替えられます。',
-        '🎨 ボタンで専用の画像モデルによる画像生成ができます。',
+        '画像ボタンで専用の画像モデルによる画像生成ができます。',
         '長いチャットも快適に：古いメッセージはバックグラウンドで自動的に要約されます。',
       ],
     },

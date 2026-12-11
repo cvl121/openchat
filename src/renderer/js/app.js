@@ -189,6 +189,7 @@ function showOnboarding() {
               };
               const result = await window.tavern.llm.test(config);
               status.textContent = t('onboarding.connected', { ms: result.latencyMs });
+              status.style.color = 'var(--ok)';
               setTimeout(finish, 600);
             } catch (err) {
               status.textContent = err.message;
