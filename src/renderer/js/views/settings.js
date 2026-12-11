@@ -374,7 +374,7 @@ function renderAPI() {
 }
 
 // ---------------------------------------------------------------------------
-// Images: the 🎨 button's provider, key, model, and per-provider options
+// Images: the image button's provider, key, model, and per-provider options
 
 function renderImages() {
   const s = state.settings;
@@ -455,10 +455,10 @@ function renderImageSetup(root, s) {
   let baseHint = hint.textContent;
   const refreshHint = () => {
     const value = (s.imageGen.model ?? '').trim();
-    hint.textContent =
-      imageModelIds?.length && value && !imageModelIds.includes(value)
-        ? t('settings.imageModelWarn', { value, label: info.label, example: imageModelIds[0] })
-        : baseHint;
+    const unknown = !!imageModelIds?.length && !!value && !imageModelIds.includes(value);
+    hint.textContent = unknown ? t('settings.imageModelWarn', { value, label: info.label, example: imageModelIds[0] }) : baseHint;
+    // A warning is told apart by its colour, as every other warning here is
+    hint.style.color = unknown ? 'var(--danger)' : '';
   };
   const modelCombo = combobox({
     value: s.imageGen.model ?? '',

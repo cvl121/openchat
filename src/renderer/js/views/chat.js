@@ -74,7 +74,7 @@ const LENGTH_REASONS = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
 const newMessages = new WeakSet(); // messages not yet on disk → append instead of rewrite
 const reroutedMessages = new WeakSet(); // placeholder responses already re-routed to the image model — never loop
 
-// Per-conversation notices (error banner, finish reason, trimmed count, 🎨
+// Per-conversation notices (error banner, finish reason, trimmed count, image
 // config for Retry), keyed by convKey. A background run's error must not
 // bleed into the conversation on screen; it surfaces when its own
 // conversation is opened.
@@ -148,7 +148,7 @@ function currentNotice() {
   const key = currentConvKey();
   return key == null ? {} : (chatNotices.get(key) ?? {});
 }
-// 🎨 toggle, per conversation: while on, Send routes prompts to the image model
+// Image toggle, per conversation: while on, Send routes prompts to the image model
 const imageModes = new Map(); // convKey -> true
 function currentConvKey() {
   const owner = ownerOf(state.currentChat);
@@ -2032,7 +2032,7 @@ export async function sendMessage({ asImage = false } = {}) {
   const character = characterOf(chat);
   const charName = character.card.data.name;
   const key = convKey(charName, chat.file);
-  // Explicit request or the 🎨 toggle — either routes this turn to the image model
+  // Explicit request or the image toggle — either routes this turn to the image model
   const useImage = (asImage || imageModes.get(key) === true) && imageGenAvailable();
   const input = document.getElementById('chat-input');
   const text = input?.value.trim() ?? '';
@@ -2071,7 +2071,7 @@ export async function sendMessage({ asImage = false } = {}) {
       await appendToChatFor(charName, chat, userMsg);
     }
   }
-  // 🎨 routes this turn to the dedicated image provider/model
+  // The image toggle routes this turn to the dedicated image provider/model
   await generateResponse({ chat, character, ...(useImage ? { configOverride: imageApiConfig() } : {}) });
 }
 
@@ -2357,7 +2357,7 @@ async function retryLast() {
   if (isCurrentChatGenerating()) return;
   const notice = currentNotice();
   clearNotice(state.currentChat, { error: null });
-  // A failed 🎨 turn retries against the image model, not the chat model —
+  // A failed image turn retries against the image model, not the chat model —
   // with the image settings as they are NOW (see generateResponse)
   const configOverride = notice.imageTurn && imageGenAvailable() ? imageApiConfig() : undefined;
   const messages = state.currentChat?.messages ?? [];

@@ -124,8 +124,8 @@ input[type='checkbox'] {
 .btn-icon {
   background: none; border: none; cursor: pointer; color: var(--text-dim);
   border-radius: 6px; font-size: 14px; line-height: 1;
-  /* Fixed square hit area keeps rows of mixed glyphs (emoji, arrows, ⧉ …)
-     visually even instead of each button sizing to its character */
+  /* Fixed square hit area keeps a row of buttons even, whatever each one holds (an icon,
+     or a short text label) */
   display: inline-flex; align-items: center; justify-content: center;
   height: 26px; min-width: 26px; padding: 0 5px;
 }
