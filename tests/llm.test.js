@@ -1448,3 +1448,45 @@ test('model lists: Claude reports its own context window, OpenAI takes it from t
     setFetch(null);
   }
 });
+
+test('a volatile block does not carry the conversation cache breakpoint: the message ahead of it does', async () => {
+  const server = await startMockServer();
+  try {
+    // What promptBuilder sends with retrieved passages: the block sits right
+    // before the newest user message and will be different next turn
+    const turns = [
+      { role: 'system', content: 'be brief' },
+      { role: 'user', content: 'one' },
+      { role: 'assistant', content: 'two' },
+      { role: 'system', content: 'EXCERPTS', volatile: true },
+      { role: 'user', content: 'three' },
+    ];
+    // Direct Claude: the excerpts ride as a block of their own in the last
+    // user turn, and the breakpoint is on the reply before them
+    let body = await sentBody(server, turns, { provider: 'claude', model: 'claude-sonnet-5-5' });
+    assert.deepEqual(body.messages.map((m) => m.role), ['user', 'assistant', 'user']);
+    assert.deepEqual(body.messages[1].content, [{ type: 'text', text: 'two', cache_control: { type: 'ephemeral' } }]);
+    assert.deepEqual(body.messages[2].content, [{ type: 'text', text: 'EXCERPTS\n\nthree' }]);
+    // A stable inline note ahead of the excerpts keeps its own block, so the
+    // breakpoint can sit between the two
+    const withNote = [...turns.slice(0, 3), { role: 'system', content: 'NOTE' }, ...turns.slice(3)];
+    body = await sentBody(server, withNote, { provider: 'claude', model: 'claude-sonnet-5-5' });
+    assert.deepEqual(body.messages[2].content, [
+      { type: 'text', text: 'NOTE', cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: 'EXCERPTS\n\nthree' },
+    ]);
+    // Excerpts on a first turn: no conversation yet, nothing to mark
+    body = await sentBody(server, [turns[0], turns[3], turns[4]], { provider: 'claude', model: 'claude-sonnet-5-5' });
+    assert.ok(body.messages.every((m) => m.content.every((block) => !block.cache_control)));
+    // The same through OpenRouter
+    body = await sentBody(server, turns, { model: 'anthropic/claude-sonnet-4.5' });
+    assert.deepEqual(body.messages[2].content, [{ type: 'text', text: 'two', cache_control: { type: 'ephemeral' } }]);
+    assert.equal(body.messages[3].content, 'EXCERPTS');
+    assert.equal(body.messages[4].content, 'three');
+    // Other models are sent the block as an ordinary message, the flag dropped
+    body = await sentBody(server, turns, { model: 'openai/gpt-4o' });
+    assert.deepEqual(body.messages[3], { role: 'system', content: 'EXCERPTS' });
+  } finally {
+    await server.close();
+  }
+});

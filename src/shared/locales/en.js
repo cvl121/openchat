@@ -180,6 +180,10 @@ export const en = {
 
   // Code blocks
   'chat.copyCode': 'Copy code',
+  'chat.recalledFrom': 'Recalled from',
+  'chat.openRecalled': 'Open this conversation at the recalled message',
+  'chat.recalledDocument': 'A document in your library',
+  'chat.recalledGone': 'That conversation no longer exists.',
 
   // Image flow
   'chat.imageHint': 'The chat model tried to answer with an image it cannot produce here. Enable Image Generation in Settings and use the image button, or rephrase your request.',
@@ -195,6 +199,7 @@ export const en = {
   'settings.sectionGeneration': 'Generation',
   'settings.sectionPresets': 'Presets',
   'settings.sectionData': 'Data',
+  'settings.sectionMemory': 'Memory',
   'settings.sectionDeveloper': 'Developer',
 
   // API section
@@ -400,10 +405,32 @@ export const en = {
   'settings.loadingDataDir': 'Loading data location…',
   'settings.dataDirInfo': 'All data is stored locally in {dir} — nothing is sent anywhere except your chosen AI provider (plus an optional daily version check against GitHub Releases).',
   'settings.importDataFolder': 'Import Data Folder',
-  'settings.importDataHint': 'Select an existing OpenChat data folder to copy its conversations, their attachments, and its presets. The folder must use the same layout (chats/, presets/, uploads/).',
+  'settings.importDataHint': 'Select an existing OpenChat data folder to copy its conversations, their attachments, its presets, and its library documents. The folder must use the same layout (chats/, presets/, uploads/, documents/).',
   'settings.chooseFolder': 'Choose Folder…',
-  'settings.dataImported': 'Imported {chats} conversations, {presets} presets',
+  'settings.dataImported': 'Imported {chats} conversations, {presets} presets, {documents} documents',
   'settings.dataImportedSkipped': ' ({count} already here, left as they are)',
+
+  // Memory section
+  'settings.memory': 'Memory',
+  'settings.memoryIntro': 'The app can keep a searchable index of your conversations and of documents you add, on this computer. Before each message it looks up the passages that bear on your question and hands them to the model, whichever provider you use.',
+  'settings.memoryEnable': 'Use memory when I send a message',
+  'settings.memoryEnableHint': 'The passages that are found are sent to your AI provider as part of the prompt, including text from other conversations. The index itself never leaves this computer. Each reply lists what it was given.',
+  'settings.memoryConversations': 'Recall earlier conversations',
+  'settings.memoryDocuments': 'Recall my documents',
+  'settings.memoryStatus': 'Indexed: conversations {conversations}, documents {documents}, passages {passages}.',
+  'settings.memoryIndex': 'Index',
+  'settings.memoryIndexing': 'Indexing…',
+  'settings.memoryRebuild': 'Rebuild Index',
+  'settings.memoryRebuildHint': 'The index is built from your conversations and documents and can be rebuilt at any time.',
+  'settings.memoryRebuilt': 'Index rebuilt',
+  'settings.documents': 'Documents',
+  'settings.documentsHint': 'Plain-text files: notes, Markdown, code, CSV, JSON. Each is copied into the app\'s data folder; later changes to the original are not followed. PDFs and office files are not supported yet.',
+  'settings.addDocuments': 'Add Documents…',
+  'settings.noDocuments': 'No documents yet.',
+  'settings.documentsAdded': 'Documents added: {count}',
+  'settings.documentPassages': 'passages: {count}',
+  'settings.removeDocument': 'Remove document',
+  'settings.removeDocumentConfirm': 'Remove "{name}" from your documents? The copy in the app\'s data folder goes to the trash; your original file is not touched.',
 
   // Developer section
   'settings.developerLog': 'Developer Log',
@@ -471,6 +498,9 @@ export const en = {
   'errors.updateCheckFailed': 'Update check failed (HTTP {status})',
   'errors.noUpdatePending': 'No update available to download',
   'errors.pathNotMinted': 'Path was not selected via a file dialog or drag-and-drop',
+  'errors.memoryUnavailable': 'Memory is not available in this build of the app.',
+  'errors.documentUnsupported': '{name}: only plain-text files (notes, Markdown, code, CSV, JSON and the like) can be added.',
+  'errors.documentTooLarge': '{name}: larger than {mb} MB.',
   'errors.httpOnly': 'Only http(s) URLs may be opened',
   'errors.signInCancelled': 'Sign-in was cancelled',
   'errors.signInDenied': 'Sign-in was not completed in the browser',

@@ -58,6 +58,17 @@ contextBridge.exposeInMainWorld('tavern', {
     readUpload: (file) => invoke('files:readUpload', file),
     exportUpload: (file) => invoke('files:exportUpload', file),
   },
+  memory: {
+    // Passages of earlier conversations and of saved documents that bear on a question
+    search: (options) => invoke('memory:search', options),
+    status: () => invoke('memory:status'),
+    sync: () => invoke('memory:sync'),
+    rebuild: () => invoke('memory:rebuild'),
+    listDocuments: () => invoke('memory:listDocuments'),
+    documentExtensions: () => invoke('memory:documentExtensions'),
+    addDocuments: (paths) => invoke('memory:addDocuments', paths),
+    removeDocument: (file) => invoke('memory:removeDocument', file),
+  },
   openrouter: {
     // Browser sign-in; resolves to the API key OpenRouter issues for this app
     signIn: () => invoke('openrouter:signIn'),

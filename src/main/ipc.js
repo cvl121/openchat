@@ -10,6 +10,7 @@ import * as llm from './llm.js';
 import { checkForUpdate } from './updates.js';
 import * as autoUpdate from './autoUpdate.js';
 import * as openrouterAuth from './openrouterAuth.js';
+import * as memory from './memory.js';
 import { t } from '../shared/i18n.js';
 import { ASSISTANT_NAME } from '../shared/assistant.js';
 
@@ -88,7 +89,16 @@ export function registerIPC({ fetchImpl = fetch } = {}) {
   ipcMain.handle('chats:load', wrap((_charName, file) => storage.loadChat(ASSISTANT_NAME, file)));
   ipcMain.handle('chats:append', wrap((_charName, file, msg) => storage.appendMessage(ASSISTANT_NAME, file, msg)));
   ipcMain.handle('chats:rewrite', wrap((_charName, file, meta, msgs) => storage.rewriteChat(ASSISTANT_NAME, file, meta, msgs)));
-  ipcMain.handle('chats:delete', wrap((_charName, file) => storage.deleteChat(ASSISTANT_NAME, file)));
+  ipcMain.handle('chats:delete', wrap(async (_charName, file) => {
+    const deleted = await storage.deleteChat(ASSISTANT_NAME, file);
+    // A deleted conversation must not be recalled again, not even once
+    try {
+      memory.forgetChat(file);
+    } catch (err) {
+      console.warn(`[memory] could not forget ${file}: ${err?.message ?? err}`);
+    }
+    return deleted;
+  }));
   ipcMain.handle('chats:search', wrap((query) => storage.searchChats(query, ASSISTANT_NAME)));
   ipcMain.handle('chats:import', wrap((_charName, sourcePath) => storage.importChatJSONL(ASSISTANT_NAME, assertMinted(sourcePath))));
   ipcMain.handle(
@@ -302,7 +312,43 @@ export function registerIPC({ fetchImpl = fetch } = {}) {
   }));
   ipcMain.handle('openrouter:cancelSignIn', wrap(() => openrouterAuth.cancelSignIn()));
 
-  ipcMain.handle('misc:importDataFolder', wrap((dir) => storage.importDataFolder(assertMinted(dir))));
+  // Recall: the local index over conversations and the document library
+  // (memory.js). The index trails the files by design; a search asks for a
+  // catch-up afterwards, off the path of the send that is waiting on it.
+  ipcMain.handle('memory:search', wrap((options) => {
+    const results = memory.search(options);
+    memory.scheduleSync();
+    return results;
+  }));
+  ipcMain.handle('memory:status', wrap(() => memory.status()));
+  ipcMain.handle('memory:sync', wrap(async () => {
+    await memory.syncIndex();
+    return memory.status();
+  }));
+  ipcMain.handle('memory:rebuild', wrap(() => memory.rebuildIndex()));
+  ipcMain.handle('memory:listDocuments', wrap(() => memory.listDocuments()));
+  ipcMain.handle('memory:documentExtensions', wrap(() => memory.documentExtensions()));
+  ipcMain.handle('memory:addDocuments', wrap((paths) => {
+    const added = [];
+    const failed = [];
+    for (const p of Array.isArray(paths) ? paths : []) {
+      try {
+        added.push(memory.addDocument(assertMinted(p)).file);
+      } catch (err) {
+        failed.push(err.message ?? String(err));
+      }
+    }
+    return { added, failed };
+  }));
+  ipcMain.handle('memory:removeDocument', wrap((file) => memory.removeDocument(file)));
+
+  ipcMain.handle('misc:importDataFolder', wrap(async (dir) => {
+    const copied = await storage.importDataFolder(assertMinted(dir));
+    // What came in is recalled from the next message on. Only where recall is
+    // on: otherwise there is no index to bring up to date, and none is made.
+    if (storage.loadSettings().memory?.enabled) memory.scheduleSync(0);
+    return copied;
+  }));
   ipcMain.handle('misc:appVersion', wrap(() => app.getVersion()));
 
   // Manual update check (Settings → General). Deliberately ignores the

@@ -5,6 +5,7 @@ import { el, clear, uuid, nowISO, formatTime, toast, modal, confirmDialog, escap
 import { renderMarkdown } from '../markdown.js';
 import { stableBoundary } from '../streamSplit.js';
 import { buildMessages, summaryAfterRemoval } from '../promptBuilder.js';
+import { recallQuery, recalledForPrompt, distinctSources } from '../recall.js';
 import {
   state,
   apiConfig,
@@ -1697,6 +1698,43 @@ async function saveAttachmentToDisk(a) {
   }
 }
 
+/**
+ * Under a reply: the earlier conversations and documents it was given
+ * passages from. A conversation opens at the recalled message.
+ */
+function sourcesLine(msg) {
+  const sources = msg.is_user ? [] : distinctSources(msg.extra?.sources);
+  if (!sources.length) return null;
+  const chips = [];
+  for (const source of sources) {
+    const name = source.title || t('sidebar.newConversation');
+    if (source.kind === 'chat') {
+      chips.push(
+        el(
+          'button',
+          {
+            class: 'msg-source',
+            title: t('chat.openRecalled'),
+            onclick: async () => {
+              try {
+                const here = isCurrentConversation(ASSISTANT_NAME, source.ref);
+                if (here || (await openChatOf(ASSISTANT_CHARACTER, source.ref))) jumpToMessage(source.seq);
+              } catch {
+                toast(t('chat.recalledGone'), 'error'); // deleted since
+              }
+            },
+          },
+          icon('history', 12),
+          el('span', {}, name)
+        )
+      );
+    } else {
+      chips.push(el('span', { class: 'msg-source', title: t('chat.recalledDocument') }, icon('file', 12), el('span', {}, name)));
+    }
+  }
+  return el('div', { class: 'msg-sources' }, el('span', { class: 'msg-sources-label' }, t('chat.recalledFrom')), ...chips);
+}
+
 function openImageViewer(a) {
   modal(
     el(
@@ -1804,7 +1842,7 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
 
   // No avatar and no visible name: the side and the bubble say who is
   // speaking. The name stays for screen readers.
-  const body = el('div', { class: 'msg-body' }, el('span', { class: 'sr-only' }, msg.name), attachmentStrip(msg), content);
+  const body = el('div', { class: 'msg-body' }, el('span', { class: 'sr-only' }, msg.name), attachmentStrip(msg), content, sourcesLine(msg));
   // Under the message: alternatives pager (always shown), then the actions
   // and the time, which appear on hover or keyboard focus
   const footer = el(
@@ -2091,13 +2129,14 @@ async function resolveContextSize(config) {
  * prompt and conversation instructions around it.
  * `historyUpTo` bounds the history (exclusive) for regenerate/continue.
  */
-async function buildChatPrompt({ chat, character, config, historyUpTo = null, stats = {}, continuation = false }) {
+async function buildChatPrompt({ chat, character, config, historyUpTo = null, stats = {}, continuation = false, recall = true }) {
   const summary = chat.metadata.summary?.text ?? '';
   const summaryStart = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const fullHistory = historyUpTo === null ? chat.messages : chat.messages.slice(0, historyUpTo);
   const history = fullHistory.slice(Math.min(summaryStart, fullHistory.length));
   const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size);
-  return buildMessages({
+  const passages = recall ? await recallPassages(chat, history, summaryStart) : [];
+  const messages = buildMessages({
     character: character.card.data,
     chatHistory,
     userName: userName(character),
@@ -2112,9 +2151,49 @@ async function buildChatPrompt({ chat, character, config, historyUpTo = null, st
     substituteHistory: false,
     continuation,
     pdfInput: !!PROVIDERS[config.provider]?.pdfInput,
+    retrieved: passages.map((passage) => recalledForPrompt(passage, chat.file)),
     stats,
   });
+  // What actually went into the prompt (a passage that did not fit is not a source)
+  stats.sources = (stats.retrievedKept ?? []).map((i) => {
+    const { kind, ref, title, seq } = passages[i];
+    return { kind, ref, title, seq };
+  });
+  return messages;
 }
+
+// ---------------------------------------------------------------------------
+// Recall: passages of earlier conversations and of saved documents that bear
+// on the newest question (main process: memory.js), added to the prompt when
+// the user has turned the feature on.
+
+const RECALL_LIMIT = 6;
+
+/**
+ * Passages for the conversation's newest question, best first. `history` is
+ * the part of the chat the prompt carries, starting at index `historyStart`:
+ * those messages are not looked up again. Recall is an extra: any failure
+ * leaves the send as it was without it.
+ */
+async function recallPassages(chat, history, historyStart) {
+  const memory = state.settings.memory;
+  if (!memory?.enabled || (!memory.conversations && !memory.documents)) return [];
+  const query = recallQuery(history);
+  if (!query) return [];
+  try {
+    return await window.tavern.memory.search({
+      query,
+      conversations: !!memory.conversations,
+      documents: !!memory.documents,
+      exclude: { file: chat.file, fromSeq: historyStart },
+      limit: RECALL_LIMIT,
+    });
+  } catch (err) {
+    devLog('WARN', `recall skipped: ${err.message}`);
+    return [];
+  }
+}
+
 
 async function generateResponse({
   historyUpTo = null,
@@ -2187,7 +2266,8 @@ async function generateResponse({
     config.params.context_size = await resolveContextSize(config);
 
     stats = {};
-    prompt = await buildChatPrompt({ chat, character, config, historyUpTo, stats, continuation });
+    // An image turn sends a drawing prompt, not a question to look things up for
+    prompt = await buildChatPrompt({ chat, character, config, historyUpTo, stats, continuation, recall: !configOverride });
   } catch (err) {
     // Nothing was sent: unregister the placeholder run so the chat isn't
     // stuck "generating", and report instead of throwing into a click handler.
@@ -2221,6 +2301,9 @@ async function generateResponse({
   }
   msg.__streaming = true;
   reasoningText.delete(msg); // a fresh attempt starts its thinking from scratch
+  // What this attempt was given from memory, shown under the reply
+  if (stats.sources?.length) msg.extra = { ...msg.extra, sources: stats.sources };
+  else if (msg.extra?.sources) delete msg.extra.sources;
   run.msg = msg;
   run.promptTokens = stats.promptTokens ?? 0; // for the post-reply cost estimate
   // Guarded here (not just inside devLog): stringifying the last message

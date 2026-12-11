@@ -399,6 +399,26 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   margin-top: 2px;
 }
 .msg-time { font-size: 10.5px; color: var(--text-faint); }
+/* What a reply was given from memory: earlier conversations and documents */
+.msg-sources {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.msg-source {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 240px;
+  padding: 2px 7px;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.msg-source > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.msg-source { cursor: pointer; }
+button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
 .msg-actions { display: flex; gap: 1px; }
 .msg-actions, .msg-time, .swipe-bar.solo {
   opacity: 0;
@@ -652,6 +672,10 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
   cursor: pointer;
 }
 .list-row:hover { background: var(--bg-hover); }
+/* A row that is not itself a control (its buttons are) */
+.list-row.static { cursor: default; color: var(--text-dim); }
+.list-row.static:hover { background: none; }
+.list-row.static .list-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Keyboard-operable rows/cards (role=button) get the accent ring */
 .conv-row:focus-visible, .list-row:focus-visible {
   outline: 1.5px solid var(--accent);

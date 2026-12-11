@@ -399,8 +399,12 @@ function openAICompatibleBody(messages, config, stream) {
       // turn then reads everything up to here at the cached rate instead of
       // paying for the whole history again. Not on a first turn or a
       // one-shot request (title, summary), where a cache write is a
-      // surcharge nothing will ever read back.
-      const last = body.messages.at(-1);
+      // surcharge nothing will ever read back. A block marked volatile
+      // (passages looked up for this turn only, see promptBuilder.js) will
+      // not be there next turn: the breakpoint goes on the message ahead of
+      // it, the last one the next request repeats.
+      const volatileAt = messages.findIndex((m) => m.volatile);
+      const last = volatileAt === -1 ? body.messages.at(-1) : body.messages[volatileAt - 1];
       if (last && last !== first && body.messages.some((m) => m.role === 'assistant')) {
         if (typeof last.content === 'string' && last.content) {
           last.content = [{ type: 'text', text: last.content, cache_control: { type: 'ephemeral' } }];
@@ -579,14 +583,24 @@ function buildRequest(messages, config, stream) {
         ...(m.content ? [{ type: 'text', text: m.content }] : []),
       ];
       const turns = [];
+      // A volatile message (passages looked up for this turn only, see
+      // promptBuilder.js) will not be there next turn. The block ahead of it
+      // is the last one the next request repeats, so the cache breakpoint
+      // goes there, and the volatile text stays a block of its own.
+      let volatile = false;
+      let stableEnd = null;
       for (const m of inline) {
         const blocks = blocksOf(m);
         if (!blocks.length) continue;
         const last = turns[turns.length - 1];
+        if (m.volatile && !volatile) {
+          volatile = true;
+          stableEnd = last?.content.at(-1) ?? null;
+        }
         if (last && last.role === m.role) {
           // Merge same-role turns; adjacent text blocks collapse into one
           const lastBlock = last.content[last.content.length - 1];
-          if (lastBlock?.type === 'text' && blocks[0].type === 'text') {
+          if (!m.volatile && lastBlock?.type === 'text' && blocks[0].type === 'text') {
             lastBlock.text += '\n\n' + blocks.shift().text;
           }
           last.content.push(...blocks);
@@ -626,7 +640,8 @@ function buildRequest(messages, config, stream) {
       // cache. A first turn or a one-shot request (title, summary) gets
       // none: writing a cache nobody reads back only costs the surcharge.
       if (turns.some((turn) => turn.role === 'assistant')) {
-        turns.at(-1).content.at(-1).cache_control = { type: 'ephemeral' };
+        const end = volatile ? stableEnd : turns.at(-1).content.at(-1);
+        if (end) end.cache_control = { type: 'ephemeral' };
       }
       if (p.stop_sequences?.length) body.stop_sequences = p.stop_sequences;
       return {

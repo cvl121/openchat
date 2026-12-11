@@ -13,6 +13,7 @@ import {
 } from './storage.js';
 import { registerIPC, applyNativeTheme } from './ipc.js';
 import { setFetch } from './llm.js';
+import { scheduleSync, closeMemory } from './memory.js';
 import { checkForUpdate } from './updates.js';
 import { t, setLocale, resolveLocale } from '../shared/i18n.js';
 
@@ -273,10 +274,15 @@ function startApp() {
     }
   }
   startUpdateChecks();
+  // Recall, where the user has turned it on: catch the index up with what
+  // changed since the last run, once the window has had time to settle
+  if (settings.memory?.enabled) scheduleSync(4000);
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 }
+
+app.on('quit', () => closeMemory());
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

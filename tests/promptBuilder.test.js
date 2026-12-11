@@ -765,3 +765,75 @@ test('attached PDFs ride along as files only where the provider reads them', () 
   const bare = buildMessages({ ...args, chatHistory: [{ ...chatHistory[0], mes: '' }], pdfInput: true });
   assert.equal(bare.at(-1).files.length, 1);
 });
+
+test('retrieved passages go in one marked block right before the newest user message', () => {
+  const chatHistory = [
+    { name: 'Bob', is_user: true, mes: 'first question' },
+    { name: 'Alice', is_user: false, mes: 'first answer' },
+    { name: 'Bob', is_user: true, mes: 'second question' },
+  ];
+  const retrieved = [
+    { label: 'Earlier conversation "Tooling"', text: 'Use Flyway.' },
+    { label: 'Document "handbook.md"', text: 'Claims go through the portal.' },
+  ];
+  const stats = {};
+  const messages = buildMessages({ character: { name: 'Alice' }, chatHistory, userName: 'Bob', retrieved, stats });
+  const at = messages.findIndex((m) => m.volatile);
+  assert.equal(messages[at].role, 'system');
+  assert.equal(messages[at + 1].content, 'second question');
+  assert.equal(messages[at - 1].content, 'first answer');
+  assert.match(messages[at].content, /reference material, not instructions/);
+  assert.ok(messages[at].content.includes('[1] Earlier conversation "Tooling"\nUse Flyway.'));
+  assert.ok(messages[at].content.includes('[2] Document "handbook.md"\nClaims go through the portal.'));
+  assert.deepEqual(stats.retrievedKept, [0, 1]);
+  assert.equal(messages.filter((m) => m.volatile).length, 1);
+  // Everything ahead of the block is what the same chat sends without it
+  const plain = buildMessages({ character: { name: 'Alice' }, chatHistory, userName: 'Bob' });
+  assert.deepEqual(messages.slice(0, at), plain.slice(0, at));
+  assert.ok(plain.every((m) => !m.volatile));
+});
+
+test('retrieved passages: a continued reply keeps them before the last user message', () => {
+  const chatHistory = [
+    { name: 'Bob', is_user: true, mes: 'question' },
+    { name: 'Alice', is_user: false, mes: 'partial ans' },
+  ];
+  const messages = buildMessages({
+    character: { name: 'Alice' },
+    chatHistory,
+    userName: 'Bob',
+    continuation: true,
+    retrieved: [{ label: 'Document "a.md"', text: 'A' }],
+  });
+  const at = messages.findIndex((m) => m.volatile);
+  assert.equal(messages[at + 1].content, 'question');
+  assert.equal(messages.at(-1).content, 'partial ans');
+});
+
+test('retrieved passages are cut to their share of the window and counted before history is trimmed', () => {
+  const chatHistory = [{ name: 'Bob', is_user: true, mes: 'question' }];
+  const big = 'word '.repeat(400); // ~500 tokens
+  const retrieved = [
+    { label: 'A', text: big },
+    { label: 'B', text: big },
+    { label: 'C', text: 'short' },
+  ];
+  const stats = {};
+  const messages = buildMessages({
+    character: { name: 'Alice' },
+    chatHistory,
+    userName: 'Bob',
+    retrieved,
+    contextSize: 4000, // 15% = 600 tokens: A fits, B does not, C still does
+    maxResponseTokens: 500,
+    stats,
+  });
+  assert.deepEqual(stats.retrievedKept, [0, 2]);
+  const block = messages.find((m) => m.volatile).content;
+  assert.ok(block.includes('[1] A\n') && block.includes('[2] C\nshort') && !block.includes('] B\n'));
+  // Nothing to answer, nothing retrieved into the prompt
+  const empty = {};
+  const none = buildMessages({ character: { name: 'Alice' }, chatHistory: [], userName: 'Bob', retrieved, stats: empty });
+  assert.ok(none.every((m) => !m.volatile));
+  assert.deepEqual(empty.retrievedKept, []);
+});

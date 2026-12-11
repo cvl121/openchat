@@ -31,6 +31,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 - **Image generation** — enable in Settings → Images to get an image button that sends your prompt to a dedicated image provider/model (separate from your chat model) — an image-capable OpenRouter or Gemini model, or NovelAI's diffusion models with their canvas size, steps, guidance, sampler, and undesired-content options right there; generated images render in the chat and can be saved to Downloads or any folder. Asking the chat model for an image in a plain message also works: if the chat model can't produce one, the request is automatically re-routed to your image model
 - **Assistant prompt & conversation instructions** — set the assistant's system prompt in Settings → General, and add per-conversation instructions with the note button in the toolbar
 - **Chat compression** — long chats are summarized in the background (threshold configurable) so each new reply stops resending the full history; Advanced mode can customize the summarization prompt
+- **Memory** — turn it on in Settings → Memory and the app keeps a searchable index of your conversations, and of text documents you add, on your computer. Before each message it looks up the passages that bear on your question and adds them to the prompt, so the same recall works with every provider. Each reply lists what it was given. Off by default: the passages it finds are sent to your AI provider with the message.
 - **Token counters** — live token estimate for your draft, plus a per-conversation counter (with compressed-message count) in the toolbar; estimates are script-aware (CJK text is counted at ~1 token per character) so context trimming works correctly for Japanese, Chinese, and Korean chats
 - **Account balance** — OpenRouter users see their remaining credits in Settings → API
 - **Model pickers that know your key** — model lists load automatically once a key is entered, for every provider
@@ -93,7 +94,7 @@ npm start
 
 ### Importing an Existing Data Folder
 
-Settings → Data → **Import Data Folder**: select an existing OpenChat data folder (same layout — `chats/`, `presets/`) and its conversations and presets are copied over. Anything else in that folder is left alone.
+Settings → Data → **Import Data Folder**: select an existing OpenChat data folder (same layout — `chats/`, `presets/`, `uploads/`, `documents/`) and its conversations, their attachments, its presets and its Memory documents are copied over. The memory index is not copied: it is rebuilt from what was imported. Anything else in that folder is left alone.
 
 ## FAQ
 

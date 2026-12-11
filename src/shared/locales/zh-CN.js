@@ -180,6 +180,10 @@ export const zhCN = {
 
   // Code blocks
   'chat.copyCode': '复制代码',
+  'chat.recalledFrom': '引用自',
+  'chat.openRecalled': '在被引用的消息处打开此对话',
+  'chat.recalledDocument': '资料库中的文档',
+  'chat.recalledGone': '该对话已不存在。',
 
   // Image flow
   'chat.imageHint': '聊天模型试图用它在这里无法生成的图像来回答。请在设置中启用图像生成并使用 图像按钮，或换个说法重新提问。',
@@ -195,6 +199,7 @@ export const zhCN = {
   'settings.sectionGeneration': '生成',
   'settings.sectionPresets': '预设',
   'settings.sectionData': '数据',
+  'settings.sectionMemory': '记忆',
   'settings.sectionDeveloper': '开发者',
 
   // API section
@@ -400,10 +405,32 @@ export const zhCN = {
   'settings.loadingDataDir': '正在加载数据位置…',
   'settings.dataDirInfo': '所有数据都保存在本地的 {dir} 中 — 除了你选择的 AI 提供商（以及可选的每日向 GitHub Releases 检查版本）之外，不会发送到任何地方。',
   'settings.importDataFolder': '导入数据文件夹',
-  'settings.importDataHint': '选择一个现有的 OpenChat 数据文件夹，复制其中的对话及其附件和预设。该文件夹必须使用相同的布局（chats/、presets/、uploads/）。',
+  'settings.importDataHint': '选择一个现有的 OpenChat 数据文件夹，复制其中的对话及其附件、预设和资料库文档。该文件夹必须使用相同的布局（chats/、presets/、uploads/、documents/）。',
   'settings.chooseFolder': '选择文件夹…',
-  'settings.dataImported': '已导入 {chats} 个对话、{presets} 个预设',
+  'settings.dataImported': '已导入 {chats} 个对话、{presets} 个预设、{documents} 个文档',
   'settings.dataImportedSkipped': '（{count} 个已存在，未作改动）',
+
+  // Memory section
+  'settings.memory': '记忆',
+  'settings.memoryIntro': '应用可以在这台电脑上为你的对话和你添加的文档建立可搜索的索引。每次发送消息前，它会查找与你的问题相关的段落并交给模型，无论你使用哪个提供商。',
+  'settings.memoryEnable': '发送消息时使用记忆',
+  'settings.memoryEnableHint': '找到的段落会作为提示词的一部分发送给你的 AI 提供商，其中包括其他对话中的文字。索引本身不会离开这台电脑。每条回复都会列出它得到的引用来源。',
+  'settings.memoryConversations': '引用以前的对话',
+  'settings.memoryDocuments': '引用我的文档',
+  'settings.memoryStatus': '已索引：{conversations} 个对话、{documents} 个文档、{passages} 个段落。',
+  'settings.memoryIndex': '索引',
+  'settings.memoryIndexing': '正在建立索引…',
+  'settings.memoryRebuild': '重建索引',
+  'settings.memoryRebuildHint': '索引由你的对话和文档生成，可以随时重建。',
+  'settings.memoryRebuilt': '索引已重建',
+  'settings.documents': '文档',
+  'settings.documentsHint': '纯文本文件：笔记、Markdown、代码、CSV、JSON。每个文件都会复制到应用的数据文件夹；之后对原文件的修改不会同步。暂不支持 PDF 和办公文档。',
+  'settings.addDocuments': '添加文档…',
+  'settings.noDocuments': '还没有文档。',
+  'settings.documentsAdded': '已添加文档：{count} 个',
+  'settings.documentPassages': '{count} 个段落',
+  'settings.removeDocument': '移除文档',
+  'settings.removeDocumentConfirm': '要从你的文档中移除“{name}”吗？应用数据文件夹中的副本会移到废纸篓；你的原文件不会受影响。',
 
   // Developer section
   'settings.developerLog': '开发者日志',
@@ -471,6 +498,9 @@ export const zhCN = {
   'errors.updateCheckFailed': '更新检查失败（HTTP {status}）',
   'errors.noUpdatePending': '没有可下载的更新',
   'errors.pathNotMinted': '路径未通过文件对话框或拖放选择',
+  'errors.memoryUnavailable': '此版本的应用无法使用记忆功能。',
+  'errors.documentUnsupported': '{name}：只能添加纯文本文件（笔记、Markdown、代码、CSV、JSON 等）。',
+  'errors.documentTooLarge': '{name}：超过 {mb} MB。',
   'errors.httpOnly': '只能打开 http(s) URL',
   'errors.signInCancelled': '已取消登录',
   'errors.signInDenied': '未在浏览器中完成登录',
