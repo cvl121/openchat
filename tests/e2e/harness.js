@@ -138,13 +138,15 @@ export async function launchApp(dataDir) {
     },
 
     /** Wait until `fn(arg)` returns something truthy in the window, and return it. */
-    async waitFor(fn, arg, { timeout = 15_000, what = String(fn) } = {}) {
+    async waitFor(fn, arg, { timeout = 15_000, what = String(fn), between = null } = {}) {
       const deadline = Date.now() + timeout;
       for (;;) {
         const value = await app.evaluate(fn, arg);
         if (value) return value;
         if (Date.now() > deadline) throw new Error(`Timed out waiting for: ${what}`);
-        await sleep(100);
+        // `between` acts on the app after a failed check, before the next one
+        if (between) await between();
+        else await sleep(100);
       }
     },
 
@@ -176,12 +178,21 @@ export async function launchApp(dataDir) {
 
     /** Type a message into the chat input and send it. */
     async sendMessage(text) {
-      await app.waitFor(() => {
-        const input = document.querySelector('#chat-input');
-        input?.focus();
-        return document.activeElement === input;
-      });
-      await app.type(text);
+      // The chat view can be drawn again at any moment (a title arriving for
+      // the conversation before, the sidebar refreshing), which replaces the
+      // input: type until the text is seen in the input that is there now
+      await app.waitFor(
+        async (wanted) => {
+          const input = document.querySelector('#chat-input');
+          if (!input) return false;
+          if (input.value === wanted && document.activeElement === input) return true;
+          input.focus();
+          input.value = '';
+          return false;
+        },
+        text,
+        { what: 'the chat input to be ready', between: () => app.type(text) }
+      );
       await app.press('Enter');
     },
 
@@ -245,6 +256,15 @@ export async function launchApp(dataDir) {
     },
   };
 
-  await app.waitFor(() => !!document.querySelector('#sidebar') && !!window.tavern, null, { what: 'the app to finish loading' });
+  // The sidebar is in index.html from the first paint; the app is ready when
+  // its settings are loaded and the chat view is drawn
+  await app.waitFor(
+    async () => {
+      if (!window.tavern || !document.querySelector('#chat-input')) return false;
+      return !!(await import('./js/state.js')).state.settings;
+    },
+    null,
+    { what: 'the app to finish loading' }
+  );
   return app;
 }
