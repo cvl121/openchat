@@ -68,10 +68,62 @@ export async function startProvider() {
   return provider;
 }
 
-/** Start the app on `dataDir` and connect to its window. */
-export async function launchApp(dataDir) {
+/**
+ * Stand-ins for the command-line agents, as programs in a folder of their own:
+ * `claude` and `codex` scripts that answer in the real programs' stream
+ * formats and write down how they were started (`calls()`). Put `dir` first
+ * on the app's PATH (launchApp's `env`) and the app finds them as it would
+ * find the real ones. POSIX only (a script with a #! line).
+ */
+export function makeAgentPrograms() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'openchat-e2e-agents-'));
+  const log = path.join(dir, 'calls.jsonl');
+  const script = (name, version, answer) => `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log(${JSON.stringify(version)});
+  process.exit(0);
+}
+let input = '';
+process.stdin.on('data', (chunk) => (input += chunk));
+process.stdin.on('end', () => {
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ program: ${JSON.stringify(name)}, args, stdin: input, cwd: process.cwd() }) + '\\n');
+  const out = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
+  const asked = input.trim().split('\\n').pop();
+  const text = /title/i.test(input) && /six words/.test(input) ? 'Stub title' : ${JSON.stringify(`${name} heard: `)} + asked;
+  ${answer}
+});
+`;
+  const claude = `
+  out({ type: 'system', subtype: 'init', tools: [] });
+  for (const piece of text.match(/.{1,8}/gs)) out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: piece } } });
+  out({ type: 'result', subtype: 'success', is_error: false, result: text, stop_reason: 'end_turn', usage: { input_tokens: 5, output_tokens: 7 } });`;
+  const codex = `
+  out({ type: 'thread.started', thread_id: 'stub' });
+  out({ type: 'turn.started' });
+  out({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text } });
+  out({ type: 'turn.completed', usage: { input_tokens: 5, cached_input_tokens: 0, output_tokens: 7, reasoning_output_tokens: 0 } });`;
+  fs.writeFileSync(path.join(dir, 'claude'), script('claude', '9.9.9 (Stub Claude Code)', claude), { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'codex'), script('codex', 'codex-cli 9.9.9-stub', codex), { mode: 0o755 });
+  return {
+    dir,
+    calls: () =>
+      fs.existsSync(log)
+        ? fs
+            .readFileSync(log, 'utf8')
+            .split('\n')
+            .filter(Boolean)
+            .map((entry) => JSON.parse(entry))
+        : [],
+  };
+}
+
+/** Start the app on `dataDir` and connect to its window. `env` adds to (or replaces in) the environment the app starts with. */
+export async function launchApp(dataDir, { env = {} } = {}) {
   const child = spawn(electronPath, [APP_DIR, `--user-data-dir=${dataDir}`, '--remote-debugging-port=0'], {
     cwd: APP_DIR,
+    env: { ...process.env, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
@@ -162,6 +214,24 @@ export async function launchApp(dataDir) {
         { selector, text },
         { what: `${selector}${text ? ` with "${text}"` : ''}` }
       );
+    },
+
+    /** Rest the pointer on the middle of the first element matching `selector`. */
+    async hover(selector) {
+      const at = await app.waitFor(
+        (wanted) => {
+          const element = document.querySelector(wanted);
+          if (!element) return null;
+          element.scrollIntoView({ block: 'center' });
+          const rect = element.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        },
+        selector,
+        { what: selector }
+      );
+      // Two moves: the first brings the pointer in, the second is the rest that follows
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x - 1, y: at.y });
+      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
     },
 
     /** Type into whatever has focus, as the keyboard would. */

@@ -1,18 +1,35 @@
-// Central app state plus settings persistence
-// with a 500ms debounce.
+// Renderer state, and what the views derive from it: the `state` object, the
+// settings save helpers, the provider table (API providers and command-line
+// agents), the request config for a send, the model context and pricing
+// caches, generation runs, unread flags, the developer log and the undo
+// stack. Nothing here touches the DOM at load (tests/state.test.js runs it
+// under plain Node).
 
 import { debounce } from './util.js';
 import { ASSISTANT_NAME } from '../../shared/assistant.js';
-import { PROVIDERS, chatProviderIds, imageProviderIds } from '../../shared/providers.js';
+import { PROVIDERS as API_PROVIDERS, chatProviderIds as apiChatProviderIds, imageProviderIds } from '../../shared/providers.js';
+import { CLI_AGENTS, cliAgentIds, isCliAgent } from '../../shared/cliAgents.js';
 
-export { PROVIDERS, chatProviderIds, imageProviderIds };
+// Everything a reply can come from: the providers reached over their API, and
+// the command-line agents the user installed. The views read one table.
+export const PROVIDERS = { ...API_PROVIDERS, ...CLI_AGENTS };
+export { imageProviderIds, isCliAgent };
 
-// Every conversation is with the built-in assistant. The chat engine keys a
-// conversation by its character's name, so the assistant is described in the
-// shape of a character card; its chats live in the "Assistant" chat folder.
+/** Whether command-line agents are switched on (Settings → Developer; the main process owns the switch). */
+function cliAgentsEnabled() {
+  return state.settings?.cliAgents?.enabled === true;
+}
+
+/** Providers the chat can use: the API ones, and the command-line agents while they are switched on. */
+export function chatProviderIds() {
+  return cliAgentsEnabled() ? [...apiChatProviderIds(), ...cliAgentIds()] : apiChatProviderIds();
+}
+
+// Every conversation is with the built-in assistant. The prompt builder
+// (promptBuilder.js, shared with a sibling app) is written for a "character
+// card", so the assistant is described in that shape, with every card field
+// empty: what the assistant is told comes from the system prompt setting.
 export const ASSISTANT_CHARACTER = {
-  filename: null,
-  mtime: 0,
   card: {
     data: {
       name: ASSISTANT_NAME,
@@ -53,13 +70,10 @@ export const state = {
   settings: null,
   presets: [],
   conversations: [], // [{file, metadata, messageCount, mtime, preview}]
-  selectedCharacter: null, // the assistant once a conversation is open, else null
-  currentChat: null, // {file, metadata, messages}
+  currentChat: null, // the conversation on screen: {file, metadata, messages}
   view: 'chat', // chat | settings
-  // In-flight generations, one per conversation. Each run owns its chat
-  // object so background conversations keep receiving chunks after the user
-  // switches away. run = {requestId, character, charName, file, chat, msg, configOverride}
-  runs: new Map(), // requestId -> run
+  // Replies being generated, one per conversation at most (see Run below)
+  runs: new Map(), // requestId -> Run
   undoStack: [], // snapshots of currentChat.messages (max 10)
   devLog: [], // {time, type: 'REQ'|'RES'|'ERR'|'INFO', message}
 };
@@ -70,6 +84,7 @@ export const saveSettingsNow = saveNow;
 // Blocking save for beforeunload, where async IPC may never arrive
 export const saveSettingsSync = () => window.tavern.settings.saveSync(state.settings);
 
+/** Load what the app needs before its first paint: the settings and the presets. */
 export async function loadAll() {
   const [settings, presets] = await Promise.all([
     window.tavern.settings.load(),
@@ -81,17 +96,45 @@ export async function loadAll() {
 
 // --- Generation runs --------------------------------------------------------
 
-export function convKey(charName, file) {
-  return `${charName}/${file}`;
+/**
+ * A reply being generated. A run owns its chat object, so a conversation in
+ * the background keeps receiving its reply after the user has opened another.
+ * @typedef {object} Run
+ * @property {string} requestId  the id its stream events carry
+ * @property {string} file       the conversation's file
+ * @property {object} chat       the conversation: {file, metadata, messages}
+ * @property {object} msg        the message being written into (in chat.messages)
+ * @property {object} [configOverride]  the image model's config, on an image turn
+ * @property {string} provider   what answered, for the cost estimate
+ * @property {string} model
+ * @property {number} promptTokens  estimated size of the prompt that was sent
+ * @property {boolean} sent      the request has left (a failure before that sent nothing)
+ * @property {object} [usage]    token counts the provider reported
+ * @property {boolean} [pushedSwipe]  the reply is a new alternative (undone if nothing comes back)
+ * @property {string} [prevMes]  the text the message had before (restored if nothing comes back)
+ * @property {string} [prevDate]
+ * @property {Array} [baseAttachments]  the message's attachments before this run
+ * @property {Promise[]} [imageTasks]   images still being saved for this reply
+ */
+
+/**
+ * The key a conversation's per-conversation state is kept under (unread flag,
+ * draft, notice). The folder name is part of it because the unread flags are
+ * saved in settings.json in this form.
+ */
+export function convKey(file) {
+  return `${ASSISTANT_NAME}/${file}`;
 }
 
-export function runFor(charName, file) {
+/** The run writing into the conversation stored as `file`, if any. */
+export function runFor(file) {
   for (const run of state.runs.values()) {
-    if (run.charName === charName && run.file === file) return run;
+    if (run.file === file) return run;
   }
   return null;
 }
 
+/** The run writing into this chat object, if any (a reloaded conversation is another object: use runFor). */
 export function runForChat(chat) {
   if (!chat) return null;
   for (const run of state.runs.values()) {
@@ -127,7 +170,8 @@ export function rememberModelContext(provider, model, contextSize) {
 
 /** Advertised max context for a model, 0 if known-unreported, undefined if never looked up. */
 export function knownModelContext(provider, model) {
-  return state.settings?.modelContextCache?.[`${provider}|${model}`];
+  // A command-line agent's models are not listed with sizes: the table holds a floor for all of them
+  return state.settings?.modelContextCache?.[`${provider}|${model}`] ?? PROVIDERS[provider]?.context;
 }
 
 // settings.modelPricingCache: {"provider|modelId": {inPerM, outPerM}} — USD per
@@ -171,24 +215,24 @@ export function fetchModels(config, { force = false } = {}) {
 }
 
 // --- Unread conversations ----------------------------------------------------
-// settings.unreadConversations: {"CharName/file.jsonl": true} — a reply landed
+// settings.unreadConversations: {"Assistant/<file>.jsonl": true} — a reply landed
 // while the conversation was backgrounded and hasn't been opened since.
 
-export function markUnread(charName, file) {
-  (state.settings.unreadConversations ??= {})[convKey(charName, file)] = true;
+export function markUnread(file) {
+  (state.settings.unreadConversations ??= {})[convKey(file)] = true;
   scheduleSettingsSave();
 }
 
-export function clearUnread(charName, file) {
-  const key = convKey(charName, file);
+export function clearUnread(file) {
+  const key = convKey(file);
   if (state.settings?.unreadConversations?.[key]) {
     delete state.settings.unreadConversations[key];
     scheduleSettingsSave();
   }
 }
 
-export function isUnread(charName, file) {
-  return !!state.settings?.unreadConversations?.[convKey(charName, file)];
+export function isUnread(file) {
+  return !!state.settings?.unreadConversations?.[convKey(file)];
 }
 
 export function isAdvanced() {
@@ -206,9 +250,11 @@ export function chatSystemPrompt() {
  */
 export function apiConfig(override = null) {
   const s = state.settings;
-  let provider = s.activeAPI;
+  // A command-line agent is a choice only while the agents are switched on
+  const allowed = (id) => !isCliAgent(id) || cliAgentsEnabled();
+  let provider = allowed(s.activeAPI) ? s.activeAPI : apiChatProviderIds()[0];
   let model = null;
-  if (override?.provider && PROVIDERS[override.provider]) {
+  if (override?.provider && PROVIDERS[override.provider] && allowed(override.provider)) {
     const usable = !PROVIDERS[override.provider].requiresKey || !!s.apiKeys[override.provider];
     if (usable) {
       provider = override.provider;

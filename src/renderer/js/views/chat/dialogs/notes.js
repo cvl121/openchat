@@ -1,0 +1,93 @@
+// Two dialogs that edit text kept with a conversation: its instructions (sent
+// with every message of this conversation), and the summary that long
+// conversations are compressed into.
+
+import { el, modal, toast } from '../../../util.js';
+import { persistChatMetadata } from '../store.js';
+import { rerender } from '../session.js';
+import { state } from '../../../state.js';
+import { t } from '../../../../../shared/i18n.js';
+
+/** Per-conversation instructions: a note injected near the end of the prompt (stored as the chat's author's note). */
+export function openConversationInstructions() {
+  const chat = state.currentChat;
+  if (!chat) return;
+  const current = chat.metadata.authorsNote ?? { text: '', depth: 4 };
+  const textarea = el('textarea', {
+    rows: 5,
+    placeholder: t('chat.instructionsPlaceholder'),
+  }, current.text ?? '');
+  const content = el(
+    'div',
+    {},
+    el('h2', {}, t('chat.conversationInstructions')),
+    el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('chat.instructionsHint')),
+    textarea,
+    el(
+      'div',
+      { class: 'modal-actions' },
+      el('button', { class: 'btn', onclick: () => overlay.close() }, t('common.cancel')),
+      el('button', {
+        class: 'btn btn-primary',
+        onclick: async () => {
+          const text = textarea.value.trim();
+          // The depth (how many messages from the end the note is placed)
+          // has no control here: an imported chat keeps its own
+          if (text) chat.metadata.authorsNote = { text, depth: current.depth ?? 4 };
+          else delete chat.metadata.authorsNote;
+          await persistChatMetadata(chat); // metadata-only: never rewrites a streaming reply
+          overlay.close();
+          rerender(chat);
+          toast(text ? t('chat.authorsNoteSaved') : t('chat.authorsNoteCleared'), 'ok');
+        },
+      }, t('common.save'))
+    )
+  );
+  const overlay = modal(content, { width: 540 });
+  textarea.focus();
+}
+
+/** View, edit, or clear the running summary that stands in for compressed history. */
+export function openSummaryEditor() {
+  const chat = state.currentChat;
+  const summary = chat?.metadata?.summary;
+  if (!chat || !summary) return;
+  const textarea = el('textarea', { rows: 12 }, summary.text ?? '');
+  const content = el(
+    'div',
+    {},
+    el('h2', {}, t('chat.compressedHistory')),
+    el('p', { class: 'hint', style: { marginBottom: '10px' } },
+      t('chat.summaryHint', { count: Math.min(summary.upToIndex ?? 0, chat.messages.length) })),
+    textarea,
+    el(
+      'div',
+      { class: 'modal-actions', style: { justifyContent: 'space-between' } },
+      el('button', {
+        class: 'btn btn-danger',
+        onclick: async () => {
+          delete chat.metadata.summary;
+          await persistChatMetadata(chat);
+          overlay.close();
+          rerender(chat);
+          toast(t('chat.summaryCleared'), 'ok');
+        },
+      }, t('chat.clearSummary')),
+      el('div', { class: 'form-inline' },
+        el('button', { class: 'btn', onclick: () => overlay.close() }, t('common.cancel')),
+        el('button', {
+          class: 'btn btn-primary',
+          onclick: async () => {
+            const text = textarea.value.trim();
+            if (text) chat.metadata.summary = { ...summary, text };
+            else delete chat.metadata.summary;
+            await persistChatMetadata(chat);
+            overlay.close();
+            rerender(chat);
+            toast(t('chat.summaryUpdated'), 'ok');
+          },
+        }, t('common.save')))
+    )
+  );
+  const overlay = modal(content, { width: 620 });
+}

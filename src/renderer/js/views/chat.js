@@ -1,11 +1,18 @@
-// Chat view: message list, streaming generation, swipes, editing, history,
-// search, and export.
+// The chat view's top layer: painting the conversation (renderChat, messageEl,
+// the streaming repaint, scrolling), generating replies (send, regenerate,
+// continue, alternatives, the llm:* stream events) and editing (edit, delete,
+// undo, branch).
+//
+// Everything else of the view is in views/chat/ (see AGENTS.md for the
+// layers); those modules never import this file. They ask for a repaint
+// through session.js's hooks, which initChat fills in. app.js imports the
+// chat view only from here.
 
-import { el, clear, uuid, nowISO, formatTime, toast, modal, confirmDialog, escapeHtml, formatUSD, formatModelPricing, estimateTokens, stripMarkdown, uiZoom, IS_MAC } from '../util.js';
+import { el, clear, uuid, nowISO, formatTime, toast, modal, escapeHtml, formatUSD, estimateTokens, uiZoom } from '../util.js';
 import { renderMarkdown } from '../markdown.js';
 import { stableBoundary } from '../streamSplit.js';
-import { buildMessages, summaryAfterRemoval } from '../promptBuilder.js';
-import { recallQuery, recalledForPrompt, distinctSources } from '../recall.js';
+import { summaryAfterRemoval } from '../promptBuilder.js';
+import { distinctSources } from '../recall.js';
 import {
   state,
   apiConfig,
@@ -15,44 +22,74 @@ import {
   popUndo,
   scheduleSettingsSave,
   PROVIDERS,
-  chatSystemPrompt,
-  ASSISTANT_CHARACTER,
-  DEFAULT_COMPRESSION_PROMPT,
+  isCliAgent,
   imageApiConfig,
   imageProviderId,
   imageGenAvailable,
   convKey,
-  runFor,
   runForChat,
   currentChatRun,
   isCurrentChatGenerating,
   markUnread,
   clearUnread,
   isUnread,
-  rememberModelContext,
-  knownModelContext,
-  rememberModelPricing,
   knownModelPricing,
-  fetchModels,
 } from '../state.js';
 import { streamingDots, iconBtn } from '../components.js';
 import { icon } from '../icons.js';
 import { imageFollowupAction, decorateModelError, imageHintMessage } from '../imageFlow.js';
-import { t, currentLocale } from '../../../shared/i18n.js';
-import { foldText, truncateChars } from '../../../shared/text.js';
+import { t } from '../../../shared/i18n.js';
+import { truncateChars } from '../../../shared/text.js';
+import { ASSISTANT_NAME } from '../../../shared/assistant.js';
+import {
+  hooks,
+  nextSelection,
+  isLatestSelection,
+  LENGTH_REASONS,
+  MOD,
+  newMessages,
+  chatDrafts,
+  stashDraft,
+  imageModes,
+  setNotice,
+  patchNotice,
+  currentNotice,
+  runOf,
+  currentConvKey,
+  isCurrentConversation,
+  isDeleted,
+  isOnScreen,
+  isImageMode,
+  inlineEditOpen,
+} from './chat/session.js';
+import { cacheFor, renderedBody, messageTokens, updateHeightModel, estimateHeight } from './chat/messageCache.js';
 
-const ASSISTANT_NAME = ASSISTANT_CHARACTER.card.data.name;
+import { persistChat, appendToChat } from './chat/store.js';
+import { pending, attachFiles, stageFileObject, warnUnreadableAttachment, attachmentStrip } from './chat/attachments.js';
+import { refreshConversations, openConversation, newChat } from './chat/conversations.js';
+import { buildChatPrompt, resolveContextSize } from './chat/prompt.js';
+import { exportCurrentChat, openHistory } from './chat/dialogs/history.js';
+import { maybeAutoTitle, maybeCompressChat } from './chat/background.js';
+import { openConversationInstructions, openSummaryEditor } from './chat/dialogs/notes.js';
+import { openModelSwitcher, recordRecentModel } from './chat/dialogs/modelSwitcher.js';
+import { openSearch } from './chat/dialogs/search.js';
 
-let cb = {}; // { renderSidebar, navigate }
+// What app.js uses of the chat view, whichever module holds it
+export { clearRenderCache } from './chat/messageCache.js';
+export {
+  refreshConversations,
+  openLatestConversation,
+  openConversation,
+  newChat,
+  deleteConversation,
+  renameConversation,
+  cycleConversation,
+} from './chat/conversations.js';
+export { openHistory } from './chat/dialogs/history.js';
+export { openSearch } from './chat/dialogs/search.js';
+
 let streamingMsgEl = null; // content element receiving chunks
-// Unsent input, kept per conversation so switching away and back never loses
-// a draft (and never leaks one into another conversation). In-memory only.
-const chatDrafts = new Map(); // convKey -> {value, selStart, selEnd}
 let renderedDraftKey = null; // conversation the live #chat-input belongs to
-function stashDraft(key, input) {
-  if (input.value) chatDrafts.set(key, { value: input.value, selStart: input.selectionStart, selEnd: input.selectionEnd });
-  else chatDrafts.delete(key);
-}
 // Whether the view is anchored to the newest message. Distinct from a "near
 // bottom" proximity check: an attachment image finishing its async load can
 // grow a message by hundreds of pixels, leaving the viewport far from the
@@ -69,167 +106,9 @@ let renderWindowStart = Infinity; // first rendered index; shrinks as the user s
 let settleSeq = 0;
 let renderWindowConv = null; // window resets when the conversation changes
 let messagesResizeObserver = null; // re-anchors on message growth while following
-// Stop reasons that mean "truncated by the max-tokens limit" per provider
-const LENGTH_REASONS = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
-const newMessages = new WeakSet(); // messages not yet on disk → append instead of rewrite
 const reroutedMessages = new WeakSet(); // placeholder responses already re-routed to the image model — never loop
 
-// Per-conversation notices (error banner, finish reason, trimmed count, image
-// config for Retry), keyed by convKey. A background run's error must not
-// bleed into the conversation on screen; it surfaces when its own
-// conversation is opened.
-const chatNotices = new Map(); // convKey -> {error, finishReason, trimmed, imageTurn}
-
-function setNotice(charName, file, patch) {
-  const key = convKey(charName, file);
-  chatNotices.set(key, { ...(chatNotices.get(key) ?? {}), ...patch });
-}
-
-// Which character each loaded chat object belongs to. state.selectedCharacter
-// changes the moment a switch STARTS, while state.currentChat follows only
-// once the new chat has loaded — and a dialog opened on one conversation can
-// outlive a Ctrl+Tab to another. Anything that saves, keys or builds a prompt
-// for a conversation asks the chat itself, never the selection.
-//
-const chatCharacters = new WeakMap(); // chat -> the character it was opened for
-function adoptChat(chat, character) {
-  if (chat && character) chatCharacters.set(chat, character);
-  return chat;
-}
-/** The character a chat belongs to (falls back to the selection for a chat nobody adopted). */
-function characterOf(chat) {
-  if (!chat) return null;
-  return chatCharacters.get(chat) ?? state.selectedCharacter;
-}
-/** Its name — what the chat's folder, drafts and notices are keyed by. */
-function ownerOf(chat) {
-  return characterOf(chat)?.card.data.name ?? null;
-}
-/**
- * The folder name to write `chat` under: its own character's name.
- * `fallback` only serves a chat nobody adopted — never the selection, which
- * may be gone by the time a background write runs.
- */
-function nameFor(chat, fallback = null) {
-  const pinned = chatCharacters.get(chat);
-  return pinned ? pinned.card.data.name : fallback;
-}
-
-/** The run of a stream event. */
-function runOf(requestId) {
-  return state.runs.get(requestId);
-}
-/** The name a run's conversation goes by: its chat's character, else the name it started with. */
-function runName(run) {
-  return nameFor(run.chat, run.charName);
-}
-
-/** Whether the conversation on screen is this character's `file` (files are per character folder). */
-function isCurrentConversation(charName, file) {
-  return state.currentChat?.file === file && ownerOf(state.currentChat) === charName;
-}
-
-// Conversations deleted this session. Background work that was already in
-// flight for one (a compression call, a late image save) must not write it
-// back to disk or repaint it; file names are unique, so entries never clash
-// with a later chat.
-const deletedChats = new Set(); // convKey
-function isDeleted(charName, file) {
-  return deletedChats.has(convKey(charName, file));
-}
-
-/** Patch a chat's notice by the chat object (no-op when its owner is unknown). */
-function clearNotice(chat, patch) {
-  const owner = ownerOf(chat);
-  if (chat && owner != null) setNotice(owner, chat.file, patch);
-}
-
-function currentNotice() {
-  const key = currentConvKey();
-  return key == null ? {} : (chatNotices.get(key) ?? {});
-}
-// Image toggle, per conversation: while on, Send routes prompts to the image model
-const imageModes = new Map(); // convKey -> true
-function currentConvKey() {
-  const owner = ownerOf(state.currentChat);
-  if (!state.currentChat || !state.selectedCharacter || owner == null) return null;
-  return convKey(owner, state.currentChat.file);
-}
-/** The chat is the one on screen, in the chat view. Re-check after every await. */
-function isOnScreen(chat) {
-  return !!chat && chat === state.currentChat && state.view === 'chat';
-}
-function isImageMode() {
-  const key = currentConvKey();
-  return key != null && imageModes.get(key) === true && imageGenAvailable();
-}
-// Keyboard-shortcut hints: ⌘ on macOS, Ctrl+ elsewhere (mirrors sidebar.js)
-const MOD = IS_MAC ? '⌘' : 'Ctrl+';
-// Monotonic selection token: async chat/character switches bail out when a
-// newer selection started while they were awaiting.
-let selectionSeq = 0;
-/** An inline message edit is open — a full renderChat() would discard it. */
-function inlineEditOpen() {
-  return !!document.querySelector('#messages .msg-edit-area');
-}
-/** Update the toolbar title without a rebuild (used while an edit is open). */
-function updateChatTitleInPlace(title) {
-  const titleEl = document.querySelector('#chat-root .chat-title-text');
-  if (titleEl) titleEl.textContent = title;
-}
-let pendingAttachments = []; // uploads staged in the input bar, sent with the next message
-// Prompt-ready upload contents, LRU-capped: image entries are base64 data
-// URLs that can run tens of MB each, so an unbounded cache leaks memory over
-// a long session. Map iteration order doubles as recency (see resolveAttachments).
-const resolvedUploads = new Map(); // upload file -> {kind, dataURL?|text?} for prompt building
-const RESOLVED_UPLOADS_MAX = 32;
-
 let renderQueued = false;
-
-// renderChat rebuilds the full message list on every interaction, but most
-// messages are unchanged between rebuilds — cache their rendered markdown and
-// token estimate per message object so long chats don't re-run the parser
-// (and the CJK token scan) for every message on every click.
-let renderCache = new WeakMap(); // msg -> { mes, html?, tokens? }
-
-/** Cached HTML embeds localized text (code copy-buttons) — drop it on locale change. */
-export function clearRenderCache() {
-  renderCache = new WeakMap();
-}
-
-function cacheFor(msg) {
-  let entry = renderCache.get(msg);
-  if (!entry || entry.mes !== msg.mes) {
-    entry = { mes: msg.mes };
-    renderCache.set(msg, entry);
-  }
-  return entry;
-}
-
-// Placeholder heights for offscreen messages (content-visibility: auto).
-// A flat 90px placeholder made the scrollbar stutter on long chats: each
-// message scrolled into view for the first time snapped from 90px to its
-// real height, scrollHeight jumped, and the thumb fought scroll anchoring.
-// Estimating from the text length lands close enough that the correction is
-// a few pixels, and measured heights are remembered across re-renders.
-const MSG_CHROME_PX = 34; // action row + gap
-let heightModel = { charsPerLine: 100, linePx: 21.7 };
-function updateHeightModel(main) {
-  const fontPx = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--chat-font-size')) || 14;
-  // .msg is capped at 760px, inside the #messages padding
-  const width = Math.min(760, (main?.clientWidth || 760) - 40);
-  heightModel = { charsPerLine: Math.max(20, width / (fontPx * 0.46)), linePx: fontPx * 1.55 };
-}
-function estimateHeight(msg) {
-  const measured = cacheFor(msg).height;
-  if (measured) return measured;
-  let lines = 0;
-  for (const para of String(msg.mes ?? '').split('\n')) {
-    lines += Math.max(1, Math.ceil(para.length / heightModel.charsPerLine));
-  }
-  const images = msg.extra?.attachments?.length ? 160 : 0;
-  return Math.round(Math.max(1, lines) * heightModel.linePx + MSG_CHROME_PX + images);
-}
 
 // Reasoning-model thinking, per message, session-only (never persisted).
 // Keyed weakly so deleted messages release their (possibly large) thought text.
@@ -333,18 +212,8 @@ function paintStreamBody(host, msg) {
   paint.marker.after(htmlNodes(renderMarkdown(mes.slice(cut))));
 }
 
-function renderedBody(msg) {
-  const entry = cacheFor(msg);
-  return (entry.html ??= renderMarkdown(msg.mes));
-}
-
 function renderedMarkdown(msg) {
   return thinkingHTML(msg) + renderedBody(msg);
-}
-
-function messageTokens(msg) {
-  const entry = cacheFor(msg);
-  return (entry.tokens ??= estimateTokens(msg.mes));
 }
 
 /** Repaint the streaming message at most once per animation frame. */
@@ -379,8 +248,14 @@ function imagesSettled(run) {
   return Promise.race([Promise.allSettled(run.imageTasks), timeout]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Called once at startup. `callbacks` are what the app shell lends this view
+ * ({ renderSidebar, openSettings }); together with this file's own repaint
+ * and jump they become the hooks every module of the view uses. Also
+ * registers the handlers for a reply's stream events (llm:*).
+ */
 export function initChat(callbacks) {
-  cb = callbacks;
+  Object.assign(hooks, callbacks, { renderChat, jumpToMessage });
   // Chunks can arrive far faster than 60fps; re-rendering markdown per token
   // is O(n²) over a long response. Coalesce to one render per animation frame.
   window.tavern.on('llm:chunk', ({ requestId, text }) => {
@@ -418,7 +293,7 @@ export function initChat(callbacks) {
       await pendingImages;
       if (!state.runs.has(requestId)) return; // stopped or deleted meanwhile
     }
-    setNotice(run.charName, run.file, { finishReason: finishReason ?? null });
+    setNotice(run.file, { finishReason: finishReason ?? null });
     // A reasoning model that hit max-tokens with no visible reply spent the
     // whole budget thinking — this notice explains what happened and how to
     // fix it. Not conditional on thinking text having arrived: Claude and
@@ -426,7 +301,7 @@ export function initChat(callbacks) {
     // the only sign.
     const producedImages = (run.msg?.extra?.attachments?.length ?? 0) > (run.baseAttachments ?? 0);
     if (LENGTH_REASONS.has(finishReason) && run.msg && !run.msg.mes.trim() && !producedImages) {
-      setNotice(run.charName, run.file, { error: t('chat.thinkingExhausted') });
+      setNotice(run.file, { error: t('chat.thinkingExhausted') });
     }
     if (LENGTH_REASONS.has(finishReason)) {
       devLog('INFO', `response truncated by max-tokens limit (finish_reason: ${finishReason})`);
@@ -462,7 +337,6 @@ export function initChat(callbacks) {
         intoMessage: msg,
         configOverride: imageApiConfig(),
         chat: run.chat,
-        character: run.character,
         pushedSwipe: run.pushedSwipe,
         prevMes: run.prevMes,
         prevDate: run.prevDate,
@@ -474,13 +348,13 @@ export function initChat(callbacks) {
       if (msg.__streaming && !runForChat(run.chat)) {
         delete msg.__streaming;
         newMessages.delete(msg);
-        await persistChatFor(run.charName, run.chat);
+        await persistChat(run.chat);
         if (isOnScreen(run.chat)) renderChat();
-        else cb.renderSidebar?.();
+        else hooks.renderSidebar();
       }
       return;
     } else if (action === 'hint') {
-      setNotice(run.charName, run.file, { error: imageHintMessage() });
+      setNotice(run.file, { error: imageHintMessage() });
     }
     await finishGeneration(run);
   });
@@ -489,7 +363,7 @@ export function initChat(callbacks) {
     if (!run) return;
     devLog('ERR', error);
     if (!aborted) {
-      setNotice(run.charName, run.file, {
+      setNotice(run.file, {
         error: decorateModelError(error, { imageTurn: !!run.configOverride }),
       });
     }
@@ -509,13 +383,13 @@ export function initChat(callbacks) {
     (run.imageTasks ??= []).push(save.catch(() => {}));
     try {
       await save;
-      if (isDeleted(runName(run), run.file)) return;
+      if (isDeleted(run.file)) return;
       // A run that is already gone (its wait timed out) persisted the message
       // without this image. If another run now owns the conversation, its own
       // finish writes the message — a rewrite here would put a reply that is
       // still pending append on disk twice.
       if (!state.runs.has(requestId) && !runForChat(run.chat) && run.chat.messages.includes(msg)) {
-        await persistChatFor(run.charName, run.chat);
+        await persistChat(run.chat);
       }
       if (isOnScreen(run.chat) && !inlineEditOpen()) renderChat();
     } catch (err) {
@@ -526,10 +400,9 @@ export function initChat(callbacks) {
   // on-screen conversation unread; the window becoming visible is the read.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || state.view !== 'chat' || !state.currentChat) return;
-    const charName = ownerOf(state.currentChat);
-    if (charName != null && isUnread(charName, state.currentChat.file)) {
-      clearUnread(charName, state.currentChat.file);
-      cb.renderSidebar?.();
+    if (isUnread(state.currentChat.file)) {
+      clearUnread(state.currentChat.file);
+      hooks.renderSidebar();
     }
   });
 }
@@ -603,16 +476,16 @@ async function finishGeneration(run, { failed = false, aborted = false } = {}) {
   // Brand-new messages append (O(message)); anything that mutated an
   // existing message (regenerate, swipe) rewrites the file.
   if (msg && wasNew) {
-    if (chat.messages.includes(msg)) await appendToChatFor(run.charName, chat, msg);
+    if (chat.messages.includes(msg)) await appendToChat(chat, msg);
   } else {
-    await persistChatFor(run.charName, chat);
+    await persistChat(chat);
   }
   // Only a reply the user could actually see counts as read — a hidden
   // window marks even the on-screen conversation unread.
   const seen = isOnScreen(chat) && !document.hidden;
   if (!seen && !failed && !undone && msg && chat.messages.includes(msg) && msg.mes.trim()) {
     // By its name as of now: the write above may have waited out a rename
-    markUnread(runName(run), run.file);
+    markUnread(run.file);
   }
   try {
       await refreshConversations(); // re-renders the sidebar
@@ -625,7 +498,7 @@ async function finishGeneration(run, { failed = false, aborted = false } = {}) {
   if (isOnScreen(chat)) renderChat();
   // Compress backgrounded conversations too — long chats are then already
   // compact when the user returns. Re-renders only if the chat is on-screen.
-  void maybeCompressChat(chat, runName(run));
+  void maybeCompressChat(chat);
   if (!failed && !undone) void maybeAutoTitle(run); // background; renames when done
 }
 
@@ -657,479 +530,16 @@ function undoEmptyAttempt(msg, chat, { pushedSwipe = false, prevMes = null, prev
   return true;
 }
 
-/**
- * Replace the crude first-message-slice title with a short model-written one
- * after the first exchange of a chat-mode conversation. Never overwrites a
- * manual rename: it only runs while the title is still the auto placeholder,
- * and re-checks after the call returns.
- */
-async function maybeAutoTitle(run) {
-  const chat = run.chat;
-  if (chat.messages.length !== 2) return; // exactly the first user turn + first reply
-  const placeholder = truncateChars(chat.messages.find((m) => m.is_user)?.mes ?? '', 64);
-  if (chat.metadata.title && chat.metadata.title !== placeholder) return;
-  const config = apiConfig(chat.metadata.model);
-  if (PROVIDERS[config.provider].requiresKey && !config.apiKey) return;
-  oneShotParams(config, 1024);
-  const transcript = chat.messages
-    .map((m) => `${m.is_user ? 'User' : 'Assistant'}: ${m.mes.slice(0, 500)}`)
-    .join('\n');
-  try {
-    const text = (
-      await completeFor(
-        convKey(run.charName, run.file),
-        [
-          // The conversation goes in tags and the language rule is spelled
-          // out: handed a bare transcript and "the conversation's own
-          // language", models answered an English chat with a Spanish title,
-          // or took the transcript for the chat and wrote its next reply.
-          {
-            role: 'system',
-            content:
-              'You write titles for conversations. The user message holds one conversation inside <conversation> tags. ' +
-              'Reply with a title for it of at most six words, written in the language the conversation itself is in ' +
-              '(an English conversation gets an English title). Reply with the title only: no quotes, no trailing punctuation.',
-          },
-          { role: 'user', content: `<conversation>\n${transcript}\n</conversation>` },
-        ],
-        config
-      )
-    )
-      ?.trim()
-      .split('\n')[0] // a title is one line, whatever else came back
-      .replace(/^["'“]+|["'”]+$/g, '');
-    if (!text) return;
-    if (isDeleted(run.charName, run.file)) return;
-    // Reopened while the title was being written: the conversation on screen
-    // is then a fresh object from disk, and a manual rename made since landed
-    // on IT — the run's own copy would still show the placeholder.
-    const live = isCurrentConversation(run.charName, run.file) ? state.currentChat : chat;
-    if (live.metadata.title && live.metadata.title !== placeholder) return; // renamed mid-flight
-    await renameConversation(chat.file, truncateChars(text, 64));
-  } catch (err) {
-    if (err.cancelled) return; // its conversation was deleted
-    devLog('INFO', `auto-title skipped: ${err.message}`); // placeholder title remains
-  }
-}
-
-/**
- * Generation parameters for a background one-shot (a title, a summary). The
- * cap is far above what the answer needs: on a reasoning model thinking is
- * billed against it first, and a cap sized for the answer alone (24 tokens
- * for a title) comes back empty. The answer itself stays as short as the
- * prompt asks, so the cap costs nothing. A raised reasoning effort is not
- * carried over: it would spend the chat's thinking budget on a title.
- */
-function oneShotParams(config, maxTokens) {
-  config.params.max_tokens = maxTokens;
-  if (config.params.reasoning_effort !== 'none') config.params.reasoning_effort = 'auto';
-}
-
-// One-shot completions working for a conversation in the background (its
-// title, its compression summary). Registered by
-// conversation so that deleting it can cancel them: they have nowhere to land.
-const oneShots = new Map(); // request id -> convKey
-// Request ids cancelled on purpose; the rejection that follows is expected
-const cancelledCompletions = new Set();
-
-/**
- * llm.complete on behalf of the conversation `key`. A call cancelled because
- * that conversation was deleted rejects with `err.cancelled` set, so callers
- * can tell it from a real failure and stay quiet.
- */
-async function completeFor(key, messages, config) {
-  const requestId = uuid();
-  oneShots.set(requestId, key);
-  try {
-    return await window.tavern.llm.complete(messages, config, requestId);
-  } catch (err) {
-    if (cancelledCompletions.has(requestId)) err.cancelled = true;
-    throw err;
-  } finally {
-    oneShots.delete(requestId);
-    cancelledCompletions.delete(requestId);
-  }
-}
-
-/** Cancel every one-shot completion still running for the conversation `key`. */
-function cancelOneShots(key) {
-  for (const [requestId, owner] of oneShots) {
-    if (owner !== key) continue;
-    cancelledCompletions.add(requestId);
-    window.tavern.llm.stop(requestId)?.catch?.(() => {});
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Chat compression: once a chat outgrows the threshold, summarize the older
 // messages with one cheap non-streaming call so every following turn stops
 // resending the full history.
 
-const COMPRESS_KEEP_RECENT = 16; // newest messages always sent verbatim
-const COMPRESS_CONTEXT_FRACTION = 0.5; // also compress when the backlog outgrows this share of the context
-const COMPRESS_MIN_BATCH = 4; // never spin up a call to fold fewer messages than this
-// The transcript itself must fit the summarizer (it IS the chat model): cap
-// each pass at this share of its context; a bigger backlog — e.g. a freshly
-// imported SillyTavern chat with no summary yet — folds in over successive
-// replies, one batch at a time.
-const COMPRESS_INPUT_FRACTION = 0.4;
-const COMPRESS_INPUT_FALLBACK_TOKENS = 8192; // when the context size is unknown/unlimited
-let compressing = false;
-
-async function maybeCompressChat(chat, charName) {
-  const cfg = state.settings.chatCompression;
-  if (!cfg?.enabled || compressing || !chat || !charName) return;
-  if (isDeleted(charName, chat.file)) return;
-  if (runForChat(chat)) return; // never race the chat's own generation
-  const threshold = Math.max(20, cfg.afterMessages ?? 60);
-  const start = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
-  const config = apiConfig(chat.metadata.model);
-  // Message count alone under-triggers on long messages: a handful of big
-  // turns can fill a small context and start silently trimming. Also compress
-  // once the compressible backlog outgrows half the model's context window
-  // (known from the model-list cache; the manual setting is the fallback).
-  const p = config.params;
-  const autoCtx = (p.context_size_auto ?? true) ? knownModelContext(config.provider, config.model) : 0;
-  const contextSize = autoCtx > 0 ? autoCtx : p.context_size;
-  const end = chat.messages.length - COMPRESS_KEEP_RECENT;
-  if (end - start < COMPRESS_MIN_BATCH) return;
-  // Measure only the compressible region: the recent tail is always sent
-  // verbatim, so counting it would keep re-triggering a pointless tiny
-  // compression every turn once the tail alone exceeds the budget.
-  const backlogTokens = chat.messages
-    .slice(start, end)
-    .reduce((sum, m) => sum + messageTokens(m), 0);
-  const overTokenBudget = contextSize > 0 && backlogTokens > contextSize * COMPRESS_CONTEXT_FRACTION;
-  if (chat.messages.length - start <= threshold && !overTokenBudget) return;
-
-  compressing = true;
-  const chatRef = chat;
-  try {
-    // Cap the transcript to what the summarizer can actually read
-    const inputBudget =
-      contextSize > 0
-        ? Math.max(2048, Math.floor(contextSize * COMPRESS_INPUT_FRACTION))
-        : COMPRESS_INPUT_FALLBACK_TOKENS;
-    let batchEnd = start;
-    for (let used = 0; batchEnd < end; batchEnd++) {
-      const cost = messageTokens(chat.messages[batchEnd]);
-      if (batchEnd > start && used + cost > inputBudget) break;
-      used += cost;
-    }
-    const slice = chat.messages.slice(start, batchEnd);
-    // What the summary will be written from — compared after the call, when
-    // the user may have deleted or edited messages in this range.
-    const sliceTexts = slice.map((m) => m.mes);
-    const prior = chat.metadata.summary?.text;
-    const transcript = slice.map((m) => `${m.name}: ${m.mes}`).join('\n\n');
-    const request = [
-      { role: 'system', content: cfg.prompt?.trim() || DEFAULT_COMPRESSION_PROMPT },
-      {
-        role: 'user',
-        content:
-          (prior ? `Existing summary of even earlier messages (fold it into the new summary):\n${prior}\n\n` : '') +
-          // In tags, so it reads as material to summarize and not as a chat to continue
-          `Conversation to summarize:\n\n<conversation>\n${transcript}\n</conversation>`,
-      },
-    ];
-    oneShotParams(config, 2048);
-    devLog('INFO', `compressing ${slice.length}/${end - start} older messages (${overTokenBudget ? `~${backlogTokens}-token backlog > ${Math.round(COMPRESS_CONTEXT_FRACTION * 100)}% of ${contextSize}-token context` : `threshold ${threshold}`})…`);
-    const text = (await completeFor(convKey(charName, chat.file), request, config))?.trim();
-    if (!text) return;
-    // Deleted while the summary was being written: saving it would bring the
-    // conversation back to life on disk.
-    if (isDeleted(charName, chatRef.file)) return;
-    // If the user reopened this conversation mid-flight, state.currentChat is
-    // a FRESH object loaded from disk — write the summary to the live object,
-    // not the stale chatRef, or the persist would clobber newer messages.
-    // Whose chat is on screen is asked of that chat, not of the selection:
-    // in the middle of a character switch the selection already names the
-    // next character while this conversation is still the one displayed.
-    const reopened = state.currentChat !== chatRef && isCurrentConversation(charName, chatRef.file);
-    const target = reopened ? state.currentChat : chatRef;
-    if (runForChat(target)) return; // a generation started meanwhile — don't clobber its rewrite
-    // The summary stands in for messages [0, batchEnd) by index. If anything
-    // in the summarized range was deleted, edited or shifted during the call
-    // (a count check alone misses a delete that leaves enough messages), the
-    // boundary would hide a message the summary never saw — drop this pass;
-    // the next reply compresses again from the current state.
-    if ((target.metadata.summary?.upToIndex ?? 0) !== start) return;
-    if ((target.metadata.summary?.text ?? undefined) !== prior) return; // edited by hand meanwhile
-    if (!sliceTexts.every((mes, i) => target.messages[start + i]?.mes === mes)) return;
-    target.metadata.summary = { text, upToIndex: batchEnd };
-    await persistChatMetadataFor(charName, target);
-    devLog('INFO', `compressed ${batchEnd - start} messages into a ~${estimateTokens(text)}-token summary`);
-    // Never rebuild over an open inline edit — the new count shows on the
-    // next render (the edit's save/cancel triggers one).
-    if (isOnScreen(target) && !isCurrentChatGenerating() && !inlineEditOpen()) renderChat();
-  } catch (err) {
-    if (err.cancelled) return; // its conversation was deleted
-    devLog('ERR', `chat compression failed: ${err.message}`);
-  } finally {
-    compressing = false;
-  }
-}
-
-/**
- * Persist a metadata change without disturbing streaming state: messages
- * pending append (an in-flight reply) stay out of the rewrite so the
- * finishing run's append can't duplicate them.
- */
-async function persistChatMetadataFor(charName, chat) {
-  if (!chat) return false;
-  // The message list is taken NOW, like the write itself used to be: if the
-  // write has to wait (see saveChat), a reply that finishes meanwhile queues
-  // its own append behind this one and must not also be in this snapshot.
-  const messages = chat.messages.filter((m) => !newMessages.has(m)).map(({ __streaming, ...m }) => m);
-  return saveChat(charName, chat, (name) => window.tavern.chats.rewrite(name, chat.file, chat.metadata, messages));
-}
-
-async function persistChatMetadata(chat) {
-  const charName = ownerOf(chat);
-  if (!chat || charName == null) return false;
-  return persistChatMetadataFor(charName, chat);
-}
-
-/**
- * Run one chat write. Never throws: every caller goes on to repaint or to
- * finish a generation, and a rejected write (disk full, file locked) used to
- * skip all of that — leaving a Stop button with no run behind it and no word
- * to the user. The failure is reported instead; the conversation stays intact
- * in memory and the next successful rewrite carries it to disk. Writes for a
- * conversation deleted this session are dropped. Resolves to whether the
- * write happened.
- *
- * The folder name is decided here, at the moment of the write, from the
- * chat's own character as it is now — `charName` (what the caller knew when
- * it started) only serves a chat nobody adopted. A character renamed while
- * its reply was streaming thus gets the reply in its new folder; and while
- * the card is being saved (the folder is on the move), the write waits for
- * the editor's hold to be released first. With no hold there is no await
- * before `write`, so writes still go out in the order they were asked for.
- */
-async function saveChat(charName, chat, write) {
-  if (!chat) return false;
-  const name = nameFor(chat, charName);
-  if (name == null || isDeleted(name, chat.file)) return false;
-  try {
-    await write(name);
-    return true;
-  } catch (err) {
-    devLog('ERR', `could not save chat ${chat.file}: ${err.message}`);
-    toast(t('chat.saveFailed', { msg: err.message }), 'error');
-    return false;
-  }
-}
-
-/**
- * Drop everything held in memory for a chat that is being deleted. The run is
- * removed from the registry BEFORE aborting: with the run already gone, the
- * aborted llm:error event no-ops instead of persisting into (and thereby
- * resurrecting) the deleted file.
- */
-function forgetChat(charName, file) {
-  const key = convKey(charName, file);
-  deletedChats.add(key);
-  const run = runFor(charName, file);
-  if (run) {
-    state.runs.delete(run.requestId);
-    window.tavern.llm.stop(run.requestId);
-  }
-  // One-shot calls still working for this conversation (its title, its
-  // compression summary) have nowhere to land any more
-  cancelOneShots(key);
-  clearUnread(charName, file);
-  chatDrafts.delete(key);
-  chatNotices.delete(key);
-  imageModes.delete(key);
-}
-
-async function persistChatFor(charName, chat) {
-  if (!chat) return false;
-  const messages = chat.messages.map(({ __streaming, ...m }) => m); // snapshot now (see persistChatMetadataFor)
-  return saveChat(charName, chat, (name) => window.tavern.chats.rewrite(name, chat.file, chat.metadata, messages));
-}
-
-async function persistChat() {
-  const charName = ownerOf(state.currentChat);
-  if (!state.currentChat || charName == null) return false;
-  return persistChatFor(charName, state.currentChat);
-}
-
-async function appendToChatFor(charName, chat, msg) {
-  const { __streaming, ...clean } = msg;
-  return saveChat(charName, chat, (name) => window.tavern.chats.append(name, chat.file, clean));
-}
+// ---------------------------------------------------------------------------
+// Saving
 
 // ---------------------------------------------------------------------------
-// Character / chat selection
-
-async function selectCharacter(character) {
-  const token = ++selectionSeq;
-  state.selectedCharacter = character;
-  state.view = 'chat';
-  state.undoStack = [];
-  pendingAttachments = [];
-  const charName = character.card.data.name;
-  const chats = await window.tavern.chats.list(charName);
-  if (token !== selectionSeq) return; // a newer selection took over meanwhile
-  // The list is in hand: show it now, not after the newest chat has loaded
-  state.conversations = chats;
-  cb.renderSidebar?.();
-  if (chats.length) {
-    await loadChat(chats[0].file, token, character); // reuses a live run's chat, clears unread
-  } else {
-    await newChat({ render: false, token, character });
-    if (token !== selectionSeq) return;
-    renderChat({ scrollBottom: true });
-  }
-  if (token !== selectionSeq) return;
-  cb.renderSidebar?.();
-}
-
-// --- Conversations with the built-in assistant ------------------------------
-
-/** Select the assistant and its latest conversation (startup, and the empty state's button). */
-export async function enterChatMode() {
-  await selectCharacter(ASSISTANT_CHARACTER);
-  await refreshConversations();
-}
-
-// Newest list request: replies can come back out of order (every finished
-// reply, rename and delete asks for the list), and an older one must not
-// overwrite a newer one.
-let conversationsSeq = 0;
-
-/** Reload the sidebar's conversation list. */
-export async function refreshConversations() {
-  const seq = ++conversationsSeq;
-  const list = await window.tavern.chats.list(ASSISTANT_NAME);
-  if (seq !== conversationsSeq) return; // a newer refresh is already on its way
-  state.conversations = list;
-  cb.renderSidebar?.();
-}
-
-export async function selectConversation(file) {
-  const token = ++selectionSeq;
-  state.view = 'chat';
-  state.selectedCharacter = ASSISTANT_CHARACTER;
-  pendingAttachments = [];
-  await loadChat(file, token, ASSISTANT_CHARACTER);
-}
-
-/**
- * Delete a conversation's file and everything held in memory for it.
- * Resolves to whether the file is gone. When the delete fails the
- * conversation is still on disk and has to stay writable: left marked as
- * deleted, every message sent in it from then on would be dropped without a
- * word (see saveChat).
- */
-async function removeConversation(charName, file) {
-  forgetChat(charName, file);
-  try {
-    await window.tavern.chats.delete(charName, file);
-    return true;
-  } catch (err) {
-    deletedChats.delete(convKey(charName, file));
-    devLog('ERR', `could not delete chat ${file}: ${err.message}`);
-    toast(t('common.deleteFailed', { msg: err.message }), 'error');
-    return false;
-  }
-}
-
-export async function deleteConversation(file) {
-  if (!(await removeConversation(ASSISTANT_NAME, file))) return;
-  const pins = state.settings.pinnedConversations;
-  if (pins?.includes(file)) {
-    state.settings.pinnedConversations = pins.filter((f) => f !== file);
-    scheduleSettingsSave();
-  }
-  await refreshConversations();
-  // Move on only if the deleted conversation is STILL the one on screen —
-  // the user may have opened another (or another character) meanwhile
-  if (isCurrentConversation(ASSISTANT_NAME, file)) {
-    // Not simply the first entry: if a newer list request superseded the one
-    // above, the list in hand may still carry the conversation just deleted
-    const next = state.conversations.find((c) => c.file !== file);
-    if (next) await selectConversation(next.file);
-    else await newChat({ character: ASSISTANT_CHARACTER });
-  }
-}
-
-export async function renameConversation(file, title) {
-  // Prefer the live in-memory chat (current or mid-stream run) so a later
-  // rewrite from the run doesn't clobber the rename with stale metadata.
-  const run = runFor(ASSISTANT_NAME, file);
-  const chat = isCurrentConversation(ASSISTANT_NAME, file)
-    ? state.currentChat
-    : run?.chat ?? adoptChat(await window.tavern.chats.load(ASSISTANT_NAME, file), ASSISTANT_CHARACTER);
-  chat.metadata.title = title;
-  // Messages pending append (a streaming reply) are not on disk yet — leave
-  // them out of the rewrite or the finishing run would append a duplicate.
-  await persistChatMetadataFor(ASSISTANT_NAME, chat);
-  await refreshConversations();
-  if (isCurrentConversation(ASSISTANT_NAME, file) && state.view === 'chat') {
-    // An open inline edit must survive the rename: patch the header only
-    if (inlineEditOpen()) updateChatTitleInPlace(title);
-    else renderChat();
-  }
-}
-
-// ---------------------------------------------------------------------------
-
-/**
- * Start a new chat for `character` (default: the one selected) and show it.
- * Everything after the first await works from that character, never from the
- * selection as it is by then.
- */
-export async function newChat({ render = true, token = ++selectionSeq, character = state.selectedCharacter } = {}) {
-  if (!character) return;
-  const data = character.card.data;
-  // New Chat from another view (Settings) comes back to the chat
-  if (render) state.view = 'chat';
-  // The conversation on screen is still empty: it IS the new chat. Creating
-  // another file each time piles up blank "New conversation" rows.
-  const open = state.currentChat;
-  if (render && open && !open.messages.length && characterOf(open) === character && !isDeleted(data.name, open.file) && !runForChat(open)) {
-    renderChat({ scrollBottom: true });
-    cb.renderSidebar?.();
-    document.getElementById('chat-input')?.focus();
-    return;
-  }
-  const created = adoptChat(await window.tavern.chats.create(data.name, userName(character)), character);
-  if (token !== selectionSeq) return; // user switched elsewhere while the file was created
-  state.currentChat = created;
-  state.undoStack = [];
-  pendingAttachments = [];
-  await refreshConversations(); // the new conversation joins the list
-  if (token !== selectionSeq) return;
-  if (render) renderChat({ scrollBottom: true });
-}
-
-/**
- * Open `file` of `character` (default: the one selected). Callers that
- * awaited before getting here pass the character they started with: by now
- * the selection may be another one, or none (a mode switch clears it).
- */
-export async function loadChat(file, token = ++selectionSeq, character = state.selectedCharacter) {
-  if (!character) return;
-  const charName = character.card.data.name;
-  // A mid-stream run keeps its chat live in memory — reuse it so the reply
-  // keeps streaming in place instead of loading the stale on-disk copy.
-  const run = runFor(charName, file);
-  const loaded = adoptChat(run ? run.chat : await window.tavern.chats.load(charName, file), character);
-  // It loaded, so it exists: a file of this name that was deleted earlier in
-  // the session has come back (a data-folder import) and is writable again
-  deletedChats.delete(convKey(charName, file));
-  if (token !== selectionSeq) return; // a newer selection took over meanwhile
-  if (state.selectedCharacter !== character) return; // ...or the selection was cleared
-  state.currentChat = loaded;
-  state.undoStack = [];
-  pendingAttachments = [];
-  clearUnread(charName, file);
-  renderChat({ scrollBottom: true });
-  cb.renderSidebar?.();
-}
+// Opening, creating, deleting and renaming conversations
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -1179,20 +589,6 @@ export function renderChat({ scrollBottom = false } = {}) {
 
   clear(main);
 
-  if (!state.selectedCharacter) {
-    main.append(
-      el(
-        'div',
-        { class: 'empty-state' },
-        el('h2', {}, t('chat.welcome')),
-        el('p', {}, t('chat.welcomeChat')),
-        el('button', { class: 'btn btn-primary', onclick: () => enterChatMode() }, t('sidebar.newChat'))
-      )
-    );
-    return;
-  }
-
-  const data = state.selectedCharacter.card.data;
   const config = apiConfig(state.currentChat?.metadata?.model);
   const notice = currentNotice();
   const chatTitle = state.currentChat?.metadata?.title || t('sidebar.newConversation');
@@ -1207,7 +603,7 @@ export function renderChat({ scrollBottom = false } = {}) {
   // string would allocate O(chat size) on every rebuild.
   const tokenEstimate =
     allMessages.slice(compressedCount).reduce((sum, m) => sum + messageTokens(m), 0) +
-    estimateTokens((state.currentChat?.metadata?.summary?.text ?? '') + (data.description ?? ''));
+    estimateTokens(state.currentChat?.metadata?.summary?.text ?? '');
   const root = el('div', { id: 'chat-root' });
   root.append(
     el(
@@ -1249,18 +645,19 @@ export function renderChat({ scrollBottom = false } = {}) {
         'button',
         {
           class: 'model-chip',
-          title: t('chat.modelChipTitle', { provider: PROVIDERS[config.provider].label, model: config.model }),
+          title: t('chat.modelChipTitle', { provider: PROVIDERS[config.provider].label, model: config.model || t('settings.agentDefaultModel') }),
           'aria-label': t('chat.switchModel'),
           onclick: () => openModelSwitcher(),
         },
-        el('span', { class: 'model-chip-label' }, config.model || t('chat.chooseModel')),
+        // A command-line agent with no model named runs the one it is set to: show the program
+        el('span', { class: 'model-chip-label' }, config.model || (isCliAgent(config.provider) ? PROVIDERS[config.provider].label : t('chat.chooseModel'))),
         icon('chevronDown', 12)
       ),
       iconBtn({
         class: `btn-icon${state.currentChat?.metadata?.authorsNote?.text ? ' active' : ''}`,
         title: t('chat.instructionsTitle'),
         'aria-label': t('chat.instructionsAria'),
-        onclick: () => openAuthorsNote(), label: t('label.note'),
+        onclick: () => openConversationInstructions(), label: t('label.note'),
       }, icon('note')),
       iconBtn({ class: 'btn-icon', title: t('chat.searchTitle', { mod: MOD }), 'aria-label': t('chat.search'), label: t('label.search'), onclick: () => openSearch() }, icon('search')),
       iconBtn({ class: 'btn-icon', title: t('chat.historyTitle', { mod: MOD }), 'aria-label': t('chat.history'), label: t('label.history'), onclick: () => openHistory() }, icon('history')),
@@ -1277,7 +674,7 @@ export function renderChat({ scrollBottom = false } = {}) {
         'div',
         { class: 'notice-banner' },
         el('span', {}, t('chat.addKeyBanner', { label: PROVIDERS[config.provider].label })),
-        el('button', { class: 'btn btn-primary btn-small', onclick: () => cb.openSettings?.('api') }, t('chat.openSettings'))
+        el('button', { class: 'btn btn-primary btn-small', onclick: () => hooks.openSettings('api') }, t('chat.openSettings'))
       )
     );
   }
@@ -1315,7 +712,7 @@ export function renderChat({ scrollBottom = false } = {}) {
         { class: 'error-banner' },
         el('span', {}, notice.error),
         el('button', { class: 'btn btn-primary btn-small', onclick: () => retryLast() }, t('chat.retry')),
-        el('button', { class: 'btn btn-small', onclick: () => { clearNotice(state.currentChat, { error: null }); renderChat(); } }, t('common.dismiss'))
+        el('button', { class: 'btn btn-small', onclick: () => { patchNotice(state.currentChat, { error: null }); renderChat(); } }, t('common.dismiss'))
       )
     );
   }
@@ -1328,8 +725,8 @@ export function renderChat({ scrollBottom = false } = {}) {
         { class: 'notice-banner' },
         el('span', {}, t('chat.limitBanner', { limit: config.params.max_tokens.toLocaleString() })),
         el('button', { class: 'btn btn-primary btn-small', onclick: () => continueLast() }, t('chat.continue')),
-        el('button', { class: 'btn btn-small', onclick: () => cb.openSettings?.('generation') }, t('chat.raiseLimit')),
-        el('button', { class: 'btn btn-small', onclick: () => { clearNotice(state.currentChat, { finishReason: null }); renderChat(); } }, t('common.dismiss'))
+        el('button', { class: 'btn btn-small', onclick: () => hooks.openSettings('generation') }, t('chat.raiseLimit')),
+        el('button', { class: 'btn btn-small', onclick: () => { patchNotice(state.currentChat, { finishReason: null }); renderChat(); } }, t('common.dismiss'))
       )
     );
   }
@@ -1432,7 +829,7 @@ export function renderChat({ scrollBottom = false } = {}) {
   // (drag the handle above the bar; double-click resets)
   const input = el('textarea', {
     id: 'chat-input',
-    placeholder: isImageMode() ? t('chat.imagePlaceholder') : t('chat.messagePlaceholder', { name: data.name }),
+    placeholder: isImageMode() ? t('chat.imagePlaceholder') : t('chat.messagePlaceholder', { name: ASSISTANT_NAME }),
     rows: 1,
   });
   const baseInputHeight = () =>
@@ -1514,7 +911,7 @@ export function renderChat({ scrollBottom = false } = {}) {
       try {
         if (path) {
           const attachment = await window.tavern.files.importUpload(path);
-          pendingAttachments.push(attachment);
+          pending.list.push(attachment);
           warnUnreadableAttachment(attachment);
         } else {
           await stageFileObject(file);
@@ -1554,7 +951,7 @@ export function renderChat({ scrollBottom = false } = {}) {
             'aria-label': noImageNotice,
             title: noImageNotice,
             label: t('label.image'),
-            onclick: () => cb.openSettings?.('images'),
+            onclick: () => hooks.openSettings('images'),
           },
           icon('image')
         )
@@ -1575,11 +972,11 @@ export function renderChat({ scrollBottom = false } = {}) {
           icon('image')
         );
 
-  const chips = pendingAttachments.length
+  const chips = pending.list.length
     ? el(
         'div',
         { id: 'attachment-chips' },
-        pendingAttachments.map((a, i) =>
+        pending.list.map((a, i) =>
           el(
             'span',
             { class: 'attachment-chip' },
@@ -1590,7 +987,7 @@ export function renderChat({ scrollBottom = false } = {}) {
               title: t('chat.remove'),
               'aria-label': `${t('chat.remove')} ${a.name}`,
               onclick: () => {
-                pendingAttachments.splice(i, 1);
+                pending.list.splice(i, 1);
                 renderChat();
               },
             }, icon('close', 12))
@@ -1684,20 +1081,6 @@ function inputMayTakeFocus(main, { navigating = false } = {}) {
   return !typing;
 }
 
-function uploadURL(file) {
-  return `tavern://data/uploads/${encodeURIComponent(file)}`;
-}
-
-/** Save an upload to disk; the dialog defaults to the Downloads folder. */
-async function saveAttachmentToDisk(a) {
-  try {
-    const dest = await window.tavern.files.exportUpload(a.file);
-    if (dest) toast(t('chat.savedTo', { dest }), 'ok');
-  } catch (err) {
-    toast(t('chat.saveFailed', { msg: err.message }), 'error');
-  }
-}
-
 /**
  * Under a reply: the earlier conversations and documents it was given
  * passages from. A conversation opens at the recalled message.
@@ -1717,8 +1100,8 @@ function sourcesLine(msg) {
             title: t('chat.openRecalled'),
             onclick: async () => {
               try {
-                const here = isCurrentConversation(ASSISTANT_NAME, source.ref);
-                if (here || (await openChatOf(ASSISTANT_CHARACTER, source.ref))) jumpToMessage(source.seq);
+                const here = isCurrentConversation(source.ref);
+                if (here || (await openConversation(source.ref))) jumpToMessage(source.seq);
               } catch {
                 toast(t('chat.recalledGone'), 'error'); // deleted since
               }
@@ -1733,63 +1116,6 @@ function sourcesLine(msg) {
     }
   }
   return el('div', { class: 'msg-sources' }, el('span', { class: 'msg-sources-label' }, t('chat.recalledFrom')), ...chips);
-}
-
-function openImageViewer(a) {
-  modal(
-    el(
-      'div',
-      { class: 'image-viewer-box' },
-      el('img', { class: 'image-viewer', src: uploadURL(a.file), alt: a.name }),
-      el(
-        'div',
-        { class: 'modal-actions', style: { alignItems: 'center', justifyContent: 'space-between' } },
-        el('span', { class: 'hint' }, a.name),
-        el('button', { class: 'btn btn-primary', onclick: () => saveAttachmentToDisk(a) }, t('chat.saveImage'))
-      )
-    ),
-    { width: 900 }
-  );
-}
-
-function attachmentStrip(msg) {
-  const attachments = msg.extra?.attachments ?? [];
-  if (!attachments.length) return null;
-  return el(
-    'div',
-    { class: 'msg-attachments' },
-    attachments.map((a) =>
-      a.kind === 'image'
-        ? el(
-            'div',
-            { class: 'msg-attachment-frame' },
-            el('img', {
-              class: 'msg-attachment-img',
-              src: uploadURL(a.file),
-              alt: a.name,
-              title: t('chat.attachmentView', { name: a.name }),
-              onclick: () => openImageViewer(a),
-              // Lazy: a chat with hundreds of generated images must not fetch
-              // and decode them all on open. Images load after the scroll
-              // position is set and grow the message under the viewport — the
-              // resize observer re-anchors unless the user scrolled away.
-              loading: 'lazy',
-              decoding: 'async',
-            }),
-            iconBtn({
-              class: 'btn-icon img-save-btn',
-              title: t('chat.saveImageTitle'),
-              'aria-label': t('chat.saveImage'),
-          label: t('label.save'),
-              onclick: (e) => {
-                e.stopPropagation();
-                saveAttachmentToDisk(a);
-              },
-            }, icon('download', 14))
-          )
-        : el('span', { class: 'attachment-chip' }, icon('file', 13), el('span', { class: 'chip-name' }, a.name))
-    )
-  );
 }
 
 function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
@@ -1922,121 +1248,20 @@ function scrollToBottom(force) {
 // ---------------------------------------------------------------------------
 // Attachments
 
-const attachFilters = () => [
-  { name: t('chat.filterImagesText'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py', 'pdf'] },
-  { name: t('chat.filterAll'), extensions: ['*'] },
-];
-
-/**
- * Attachments the model can't read are sent as a filename mention only — say
- * so. A PDF is readable when the conversation's provider takes PDF input.
- */
-function warnUnreadableAttachment(attachment) {
-  if (attachment?.kind !== 'file') return;
-  const provider = apiConfig(state.currentChat?.metadata?.model).provider;
-  if (attachment.mime === 'application/pdf' && PROVIDERS[provider]?.pdfInput) return;
-  toast(t('chat.unreadableAttachment', { name: attachment.name }));
-}
-
-async function attachFiles() {
-  const files = await window.tavern.dialog.openFile({ multi: true, filters: attachFilters() });
-  let staged = 0;
-  for (const path of files) {
-    try {
-      const attachment = await window.tavern.files.importUpload(path);
-      pendingAttachments.push(attachment);
-      warnUnreadableAttachment(attachment);
-      staged++;
-    } catch (err) {
-      toast(t('chat.couldNotAttachFile', { msg: err.message }), 'error');
-    }
-  }
-  if (staged) renderChat();
-}
-
-/** Stage a File object (paste / browser-style drop) by reading it as a data URL. */
-async function stageFileObject(file) {
-  const dataURL = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error(t('chat.couldNotReadFile')));
-    reader.readAsDataURL(file);
-  });
-  try {
-    pendingAttachments.push(await window.tavern.files.saveUpload(file.name || 'pasted.png', dataURL));
-  } catch (err) {
-    toast(t('chat.couldNotAttach', { name: file.name || 'file', msg: err.message }), 'error');
-  }
-}
-
-/**
- * Copy history messages, resolving upload attachments into prompt-ready data
- * (images → data URLs, text files → contents). Cached per upload file.
- * Messages that cannot survive context trimming skip resolution entirely:
- * reading and base64-encoding images that will be dropped costs disk reads,
- * IPC copies, and LRU churn on every send. Twice the window is a conservative
- * bound — attachments only ever ADD tokens, so anything past it is trimmed
- * either way.
- */
-async function resolveAttachments(messages, contextSize = 0) {
-  let cutoff = 0; // oldest index whose attachments still get resolved
-  if (contextSize > 0) {
-    let tokens = 0;
-    cutoff = messages.length;
-    while (cutoff > 0 && tokens < contextSize * 2) {
-      tokens += estimateTokens(messages[cutoff - 1].mes ?? '');
-      cutoff--;
-    }
-  }
-  const out = [];
-  for (let i = 0; i < messages.length; i++) {
-    const m = messages[i];
-    const attachments = m.extra?.attachments;
-    if (!attachments?.length || i < cutoff) {
-      out.push(m);
-      continue;
-    }
-    const resolved = [];
-    for (const a of attachments) {
-      let data = resolvedUploads.get(a.file);
-      if (data) {
-        resolvedUploads.delete(a.file); // re-insert below to mark most-recently-used
-      } else {
-        try {
-          data = await window.tavern.files.readUpload(a.file);
-        } catch {
-          data = { kind: a.kind }; // missing file → name-only mention
-        }
-      }
-      resolvedUploads.set(a.file, data);
-      if (resolvedUploads.size > RESOLVED_UPLOADS_MAX) {
-        resolvedUploads.delete(resolvedUploads.keys().next().value); // evict least-recently-used
-      }
-      resolved.push({ ...a, ...data });
-    }
-    out.push({ ...m, _attachments: resolved });
-  }
-  return out;
-}
-
 // ---------------------------------------------------------------------------
 // Sending & generation
 
 export async function sendMessage({ asImage = false } = {}) {
-  if (isCurrentChatGenerating() || !state.selectedCharacter || !state.currentChat) return;
+  if (isCurrentChatGenerating() || !state.currentChat) return;
   // Pin the conversation now: every await below is a chance for the user to
-  // switch chats, and the reply must land where the message was sent. The
-  // character is the CHAT's: while a character switch is still loading, the
-  // selection already names the next one, but this is the chat on screen.
+  // switch chats, and the reply must land where the message was sent.
   const chat = state.currentChat;
-  const character = characterOf(chat);
-  const charName = character.card.data.name;
-  const key = convKey(charName, chat.file);
+  const key = convKey(chat.file);
   // Explicit request or the image toggle — either routes this turn to the image model
   const useImage = (asImage || imageModes.get(key) === true) && imageGenAvailable();
   const input = document.getElementById('chat-input');
   const text = input?.value.trim() ?? '';
-  const attachments = pendingAttachments;
+  const attachments = pending.list;
   const lastIsUser = chat.messages.at(-1)?.is_user;
   if (useImage && !text && !attachments.length) {
     toast(t('chat.describeImage'), 'error');
@@ -2048,159 +1273,46 @@ export async function sendMessage({ asImage = false } = {}) {
   if (text || attachments.length) {
     pushUndo();
     const userMsg = {
-      name: userName(character),
+      name: userName(),
       is_user: true,
       send_date: nowISO(),
       mes: text,
       ...(attachments.length ? { extra: { attachments } } : {}),
     };
     chat.messages.push(userMsg);
-    pendingAttachments = [];
+    pending.list = [];
     if (input) input.value = '';
     chatDrafts.delete(key);
     // Title the conversation after its first message
     if (!chat.metadata.title && text) {
       chat.metadata.title = truncateChars(text, 64);
-      await persistChatFor(charName, chat);
+      await persistChat(chat);
       try {
         await refreshConversations();
       } catch (err) {
         devLog('ERR', `could not refresh the conversation list: ${err.message}`);
       }
     } else {
-      await appendToChatFor(charName, chat, userMsg);
+      await appendToChat(chat, userMsg);
     }
   }
   // The image toggle routes this turn to the dedicated image provider/model
-  await generateResponse({ chat, character, ...(useImage ? { configOverride: imageApiConfig() } : {}) });
+  await generateResponse({ chat, ...(useImage ? { configOverride: imageApiConfig() } : {}) });
 }
 
 // How long prompt assembly may run before the pending state is painted
 const PENDING_PAINT_MS = 150;
-
-// Models whose pricing was looked up but not found this session, so an
-// unpriced model (custom server) doesn't refetch the list on every send
-const pricingChecked = new Set(); // "provider|model"
-// Models whose context size was asked for this session. A cached 0 ("the
-// provider reports none") is asked about once more per session: it may date
-// from a version that could not read the size for this provider, and left
-// alone it pins a 200,000-token model to the small manual context size.
-const contextChecked = new Set(); // "provider|model"
-
-/**
- * Effective context size for this request. Auto mode uses the model's
- * advertised max context; the first send with an unknown model fetches the
- * provider's model list once and the answer is cached (0 = the provider
- * doesn't report one), so later sends resolve synchronously. Falls back to
- * the manual context_size, where 0 means unlimited. The same fetch also
- * caches the model's pricing for cost estimates.
- */
-async function resolveContextSize(config) {
-  const p = config.params;
-  const key = `${config.provider}|${config.model}`;
-  let known = knownModelContext(config.provider, config.model);
-  const needContext = p.context_size_auto && (known === undefined || (known === 0 && !contextChecked.has(key)));
-  const needPricing =
-    state.settings.showCostEstimates &&
-    !knownModelPricing(config.provider, config.model) &&
-    !pricingChecked.has(key);
-  if (needContext || needPricing) {
-    try {
-      const models = await window.tavern.llm.models(config);
-      const found = models.find((m) => m.id === config.model);
-      if (found || known === undefined) {
-        known = found?.context ?? 0;
-        rememberModelContext(config.provider, config.model, known);
-      }
-      contextChecked.add(key);
-      if (found?.pricing) rememberModelPricing(config.provider, config.model, found.pricing);
-      pricingChecked.add(key);
-    } catch {
-      known = known ?? 0; // offline / unlistable server — retry next send, use manual for now
-    }
-  }
-  if (!p.context_size_auto) return p.context_size;
-  return known > 0 ? known : p.context_size;
-}
-
-/**
- * Assemble the prompt for a conversation: compressed messages as their
- * summary, the verbatim tail with attachments resolved, and the system
- * prompt and conversation instructions around it.
- * `historyUpTo` bounds the history (exclusive) for regenerate/continue.
- */
-async function buildChatPrompt({ chat, character, config, historyUpTo = null, stats = {}, continuation = false, recall = true }) {
-  const summary = chat.metadata.summary?.text ?? '';
-  const summaryStart = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
-  const fullHistory = historyUpTo === null ? chat.messages : chat.messages.slice(0, historyUpTo);
-  const history = fullHistory.slice(Math.min(summaryStart, fullHistory.length));
-  const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size);
-  const passages = recall ? await recallPassages(chat, history, summaryStart) : [];
-  const messages = buildMessages({
-    character: character.card.data,
-    chatHistory,
-    userName: userName(character),
-    systemPromptOverride: chatSystemPrompt(),
-    authorsNote: chat.metadata.authorsNote?.text ?? '',
-    authorsNoteDepth: chat.metadata.authorsNote?.depth ?? 4,
-    summary,
-    contextSize: config.params.context_size,
-    maxResponseTokens: config.params.max_tokens,
-    // History goes out as typed: "{{user}}" in a question about templates is
-    // the user's own text, not a placeholder to fill in
-    substituteHistory: false,
-    continuation,
-    pdfInput: !!PROVIDERS[config.provider]?.pdfInput,
-    retrieved: passages.map((passage) => recalledForPrompt(passage, chat.file)),
-    stats,
-  });
-  // What actually went into the prompt (a passage that did not fit is not a source)
-  stats.sources = (stats.retrievedKept ?? []).map((i) => {
-    const { kind, ref, title, seq } = passages[i];
-    return { kind, ref, title, seq };
-  });
-  return messages;
-}
 
 // ---------------------------------------------------------------------------
 // Recall: passages of earlier conversations and of saved documents that bear
 // on the newest question (main process: memory.js), added to the prompt when
 // the user has turned the feature on.
 
-const RECALL_LIMIT = 6;
-
-/**
- * Passages for the conversation's newest question, best first. `history` is
- * the part of the chat the prompt carries, starting at index `historyStart`:
- * those messages are not looked up again. Recall is an extra: any failure
- * leaves the send as it was without it.
- */
-async function recallPassages(chat, history, historyStart) {
-  const memory = state.settings.memory;
-  if (!memory?.enabled || (!memory.conversations && !memory.documents)) return [];
-  const query = recallQuery(history);
-  if (!query) return [];
-  try {
-    return await window.tavern.memory.search({
-      query,
-      conversations: !!memory.conversations,
-      documents: !!memory.documents,
-      exclude: { file: chat.file, fromSeq: historyStart },
-      limit: RECALL_LIMIT,
-    });
-  } catch (err) {
-    devLog('WARN', `recall skipped: ${err.message}`);
-    return [];
-  }
-}
-
-
 async function generateResponse({
   historyUpTo = null,
   intoMessage = null,
   configOverride = null,
   chat = state.currentChat,
-  character = characterOf(chat), // the chat's own character, not the selection
   // Failed-run cleanup hints (see finishGeneration): the swipe slot this
   // run pushed, or the text it cleared from an existing message.
   pushedSwipe = false,
@@ -2209,20 +1321,19 @@ async function generateResponse({
   // The message being continued keeps its text as the final turn (a prefill)
   continuation = false,
 } = {}) {
-  if (!chat || !character || runForChat(chat)) return; // one run per conversation
-  const charName = character.card.data.name;
+  if (!chat || runForChat(chat)) return; // one run per conversation
   const config = configOverride ?? apiConfig(chat.metadata.model);
   const foreground = () => isOnScreen(chat);
   // Only THAT this was an image turn is remembered for Retry, never the
   // config itself: the user's fix for a failed turn is usually a new key or
   // model in Settings, and a kept config would resend the broken one.
-  setNotice(charName, chat.file, { error: null, finishReason: null, imageTurn: !!configOverride });
+  setNotice(chat.file, { error: null, finishReason: null, imageTurn: !!configOverride });
   // Images the message already carries are not this attempt's output
   const baseAttachments = intoMessage?.extra?.attachments?.length ?? 0;
   const undoHints = { pushedSwipe, prevMes, prevDate, baseAttachments };
 
   if (PROVIDERS[config.provider].requiresKey && !config.apiKey) {
-    setNotice(charName, chat.file, { error: t('chat.noKeyError', { label: PROVIDERS[config.provider].label }) });
+    setNotice(chat.file, { error: t('chat.noKeyError', { label: PROVIDERS[config.provider].label }) });
     // The caller already cleared the message (regenerate) or pushed an empty
     // swipe for this attempt: put it back, nothing will be generated
     if (intoMessage) undoEmptyAttempt(intoMessage, chat, undoHints);
@@ -2235,8 +1346,6 @@ async function generateResponse({
   const requestId = uuid();
   const run = {
     requestId,
-    character,
-    charName,
     file: chat.file,
     chat,
     msg: intoMessage,
@@ -2267,7 +1376,7 @@ async function generateResponse({
 
     stats = {};
     // An image turn sends a drawing prompt, not a question to look things up for
-    prompt = await buildChatPrompt({ chat, character, config, historyUpTo, stats, continuation, recall: !configOverride });
+    prompt = await buildChatPrompt({ chat, config, historyUpTo, stats, continuation, recall: !configOverride });
   } catch (err) {
     // Nothing was sent: unregister the placeholder run so the chat isn't
     // stuck "generating", and report instead of throwing into a click handler.
@@ -2275,9 +1384,7 @@ async function generateResponse({
     const stopped = !state.runs.delete(requestId);
     devLog('ERR', err.message);
     if (!stopped) {
-      // runName, here and below: the character may have been renamed during
-      // the awaits, and the notice has to be found under its current name
-      setNotice(runName(run), chat.file, { error: decorateModelError(err.message, { imageTurn: !!configOverride }) });
+      setNotice(chat.file, { error: decorateModelError(err.message, { imageTurn: !!configOverride }) });
       if (intoMessage) undoEmptyAttempt(intoMessage, chat, undoHints);
     }
     if (foreground()) renderChat();
@@ -2288,14 +1395,14 @@ async function generateResponse({
   // The chat may have been deleted or the run stopped while resolving
   if (!state.runs.has(requestId)) return;
   const trimmed = stats.trimmedCount ?? 0;
-  setNotice(runName(run), chat.file, { trimmed });
+  setNotice(chat.file, { trimmed });
   if (stats.overflowTokens) {
     devLog('WARN', `prompt exceeds the context window by ~${stats.overflowTokens} tokens even after trimming — the system prompt and newest message alone don't fit`);
   }
 
   let msg = intoMessage;
   if (!msg) {
-    msg = { name: runName(run), is_user: false, send_date: nowISO(), mes: '' };
+    msg = { name: ASSISTANT_NAME, is_user: false, send_date: nowISO(), mes: '' };
     chat.messages.push(msg);
     newMessages.add(msg);
   }
@@ -2317,7 +1424,7 @@ async function generateResponse({
   // A fresh send jumps to the new message; continuations (regenerate,
   // continue, image reroute) keep whatever position the user is at.
   if (foreground()) renderChat({ scrollBottom: !intoMessage });
-  cb.renderSidebar?.(); // processing dots on the conversation row
+  hooks.renderSidebar(); // processing dots on the conversation row
 
   run.sent = true; // from here on, Stop cancels the request (see stopGeneration)
   try {
@@ -2325,7 +1432,7 @@ async function generateResponse({
     devLog('RES', `completed · ${msg.mes.length} chars`);
   } catch (err) {
     devLog('ERR', err.message);
-    setNotice(runName(run), chat.file, { error: decorateModelError(err.message, { imageTurn: !!configOverride }) });
+    setNotice(chat.file, { error: decorateModelError(err.message, { imageTurn: !!configOverride }) });
     await finishGeneration(run, { failed: true });
   }
 }
@@ -2339,7 +1446,7 @@ export function stopGeneration(chat = state.currentChat) {
     // unregister; generateResponse notices and bails before sending.
     state.runs.delete(run.requestId);
     if (isOnScreen(chat)) renderChat();
-    cb.renderSidebar?.();
+    hooks.renderSidebar();
     return;
   }
   if (!run.sent) {
@@ -2356,7 +1463,7 @@ export function stopGeneration(chat = state.currentChat) {
 async function retryLast() {
   if (isCurrentChatGenerating()) return;
   const notice = currentNotice();
-  clearNotice(state.currentChat, { error: null });
+  patchNotice(state.currentChat, { error: null });
   // A failed image turn retries against the image model, not the chat model —
   // with the image settings as they are NOW (see generateResponse)
   const configOverride = notice.imageTurn && imageGenAvailable() ? imageApiConfig() : undefined;
@@ -2365,14 +1472,14 @@ async function retryLast() {
   else await regenerateLast();
 }
 
-export async function regenerateLast({ chat = state.currentChat, character = characterOf(chat) } = {}) {
-  if (!chat || !character || runForChat(chat)) return;
+export async function regenerateLast({ chat = state.currentChat } = {}) {
+  if (!chat || runForChat(chat)) return;
   // The newest message is the user's and has no reply yet (it was stopped or
   // failed before any text): "regenerate" means write that reply. Rewriting
   // the last assistant message instead would replace an older, finished reply
   // and leave the user's newest message unanswered below it.
   if (chat.messages.at(-1)?.is_user) {
-    await generateResponse({ chat, character });
+    await generateResponse({ chat });
     return;
   }
   const idx = lastAssistantIndex(chat);
@@ -2384,7 +1491,7 @@ export async function regenerateLast({ chat = state.currentChat, character = cha
   msg.mes = '';
   if (msg.swipes) msg.swipes[msg.swipe_id ?? 0] = '';
   msg.send_date = nowISO();
-  await generateResponse({ historyUpTo: idx, intoMessage: msg, chat, character, prevMes, prevDate });
+  await generateResponse({ historyUpTo: idx, intoMessage: msg, chat, prevMes, prevDate });
 }
 
 /**
@@ -2446,8 +1553,6 @@ function editMessage(msg, index) {
   // Pin the conversation: the handlers below await, and the user may switch
   // chats meanwhile — the save and the regenerated reply belong here.
   const chat = state.currentChat;
-  const character = characterOf(chat);
-  const charName = character.card.data.name;
   const textarea = el('textarea', { rows: 6 }, msg.mes);
   // One save at a time: the handlers await between their steps, and a second
   // click landing in one of those gaps (a double-click on a large chat, whose
@@ -2468,7 +1573,7 @@ function editMessage(msg, index) {
     if (chat === state.currentChat) pushUndo();
     msg.mes = textarea.value;
     if (msg.swipes) msg.swipes[msg.swipe_id ?? 0] = textarea.value;
-    await persistChatFor(charName, chat);
+    await persistChat(chat);
   };
   // Any message can be edited in place. "Save & Regenerate" additionally
   // re-runs the model from this point: the reply to the latest user message
@@ -2490,14 +1595,14 @@ function editMessage(msg, index) {
     await save(); // pushes the undo snapshot the rewind below shares
     if (msg.is_user) {
       if (lastIsReplyToThis) {
-        await regenerateLast({ chat, character });
+        await regenerateLast({ chat });
         return;
       }
-      await rewindTo(charName, chat, index);
-      await generateResponse({ chat, character });
+      await rewindTo(chat, index);
+      await generateResponse({ chat });
       return;
     }
-    await rewindTo(charName, chat, index);
+    await rewindTo(chat, index);
     // Keep the edit as an alternative and stream a new one beside it
     if (!msg.swipes) {
       msg.swipes = [msg.mes];
@@ -2508,7 +1613,7 @@ function editMessage(msg, index) {
     msg.swipe_id = msg.swipes.length - 1;
     msg.mes = '';
     msg.send_date = nowISO();
-    await generateResponse({ historyUpTo: index, intoMessage: msg, pushedSwipe: true, prevDate, chat, character });
+    await generateResponse({ historyUpTo: index, intoMessage: msg, pushedSwipe: true, prevDate, chat });
   });
   const saveOnly = once(async () => {
     await save();
@@ -2563,17 +1668,17 @@ function trimSummaryAfterRemoval(chat, from, count) {
  * whichever older reply moved into its place.
  */
 function clearStaleNotices(chat) {
-  clearNotice(chat, { error: null, finishReason: null });
+  patchNotice(chat, { error: null, finishReason: null });
 }
 
 /** Drop every message after `index` (the caller has pushed the undo snapshot). */
-async function rewindTo(charName, chat, index) {
+async function rewindTo(chat, index) {
   const removed = chat.messages.length - index - 1;
   if (removed <= 0) return 0;
   chat.messages.splice(index + 1);
   trimSummaryAfterRemoval(chat, index + 1, removed);
   clearStaleNotices(chat);
-  await persistChatFor(charName, chat);
+  await persistChat(chat);
   toast(t('chat.rewound', { count: removed, mod: MOD }));
   return removed;
 }
@@ -2609,9 +1714,8 @@ function deleteScopeDialog(after) {
 async function deleteMessage(index, { fromHere = null } = {}) {
   // Same rule as editMessage/swipeAt: no array mutation while this chat
   // streams — the run's append/rewrite would race the delete on disk
-  if (isCurrentChatGenerating() || !state.currentChat || !state.selectedCharacter) return;
+  if (isCurrentChatGenerating() || !state.currentChat) return;
   const chat = state.currentChat;
-  const charName = ownerOf(chat);
   const target = chat.messages[index];
   if (!target) return;
   const after = chat.messages.length - index - 1;
@@ -2627,7 +1731,7 @@ async function deleteMessage(index, { fromHere = null } = {}) {
   chat.messages.splice(index, count);
   trimSummaryAfterRemoval(chat, index, count);
   clearStaleNotices(chat);
-  await persistChatFor(charName, chat);
+  await persistChat(chat);
   if (isOnScreen(chat)) renderChat();
   if (count > 1) toast(t('chat.deletedCount', { count, mod: MOD }));
 }
@@ -2647,15 +1751,12 @@ export async function chatUndo() {
 
 /** Copy messages 0..index into a fresh chat file and switch to it. */
 async function branchFrom(index) {
-  if (isCurrentChatGenerating() || !state.currentChat || !state.selectedCharacter) return;
+  if (isCurrentChatGenerating() || !state.currentChat) return;
   const src = state.currentChat;
-  // The source chat's character, pinned for every step below
-  const character = characterOf(src);
-  const charName = character.card.data.name;
-  const token = ++selectionSeq; // a branch is a chat switch like any other
+  const token = nextSelection(); // a branch is a chat switch like any other
   let branch;
   try {
-    branch = await window.tavern.chats.create(charName, userName(character));
+    branch = await window.tavern.chats.create(userName());
   } catch (err) {
     toast(t('chat.saveFailed', { msg: err.message }), 'error');
     return;
@@ -2675,11 +1776,11 @@ async function branchFrom(index) {
   // Branches never inherit the source's compression summary — the copied
   // messages are all present verbatim.
   delete metadata.summary;
-  const branched = adoptChat({ file: branch.file, metadata, messages }, character);
-  if (!(await persistChatFor(charName, branched))) return; // reported; stay on the source chat
-  // The user opened something else meanwhile (or the selection moved on to
-  // another character): the branch is saved and listed, just not shown
-  if (token !== selectionSeq || state.selectedCharacter !== character) {
+  const branched = { file: branch.file, metadata, messages };
+  if (!(await persistChat(branched))) return; // reported; stay on the source chat
+  // The user opened something else meanwhile: the branch is saved and
+  // listed, just not shown
+  if (!isLatestSelection(token)) {
     await refreshConversations();
     return;
   }
@@ -2690,492 +1791,8 @@ async function branchFrom(index) {
   toast(t('chat.branched'));
 }
 
-/** Per-conversation instructions: a note injected near the end of the prompt (stored as the chat's author's note). */
-function openAuthorsNote() {
-  const chat = state.currentChat;
-  if (!chat) return;
-  const current = chat.metadata.authorsNote ?? { text: '', depth: 4 };
-  const textarea = el('textarea', {
-    rows: 5,
-    placeholder: t('chat.instructionsPlaceholder'),
-  }, current.text ?? '');
-  const content = el(
-    'div',
-    {},
-    el('h2', {}, t('chat.conversationInstructions')),
-    el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('chat.instructionsHint')),
-    textarea,
-    el(
-      'div',
-      { class: 'modal-actions' },
-      el('button', { class: 'btn', onclick: () => overlay.close() }, t('common.cancel')),
-      el('button', {
-        class: 'btn btn-primary',
-        onclick: async () => {
-          const text = textarea.value.trim();
-          // The depth (how many messages from the end the note is placed)
-          // has no control here: an imported chat keeps its own
-          if (text) chat.metadata.authorsNote = { text, depth: current.depth ?? 4 };
-          else delete chat.metadata.authorsNote;
-          await persistChatMetadata(chat); // metadata-only: never rewrites a streaming reply
-          overlay.close();
-          if (isOnScreen(chat)) renderChat();
-          toast(text ? t('chat.authorsNoteSaved') : t('chat.authorsNoteCleared'), 'ok');
-        },
-      }, t('common.save'))
-    )
-  );
-  const overlay = modal(content, { width: 540 });
-  textarea.focus();
-}
-
-/** View, edit, or clear the running summary that stands in for compressed history. */
-function openSummaryEditor() {
-  const chat = state.currentChat;
-  const summary = chat?.metadata?.summary;
-  if (!chat || !summary) return;
-  const textarea = el('textarea', { rows: 12 }, summary.text ?? '');
-  const content = el(
-    'div',
-    {},
-    el('h2', {}, t('chat.compressedHistory')),
-    el('p', { class: 'hint', style: { marginBottom: '10px' } },
-      t('chat.summaryHint', { count: Math.min(summary.upToIndex ?? 0, chat.messages.length) })),
-    textarea,
-    el(
-      'div',
-      { class: 'modal-actions', style: { justifyContent: 'space-between' } },
-      el('button', {
-        class: 'btn btn-danger',
-        onclick: async () => {
-          delete chat.metadata.summary;
-          await persistChatMetadata(chat);
-          overlay.close();
-          if (isOnScreen(chat)) renderChat();
-          toast(t('chat.summaryCleared'), 'ok');
-        },
-      }, t('chat.clearSummary')),
-      el('div', { class: 'form-inline' },
-        el('button', { class: 'btn', onclick: () => overlay.close() }, t('common.cancel')),
-        el('button', {
-          class: 'btn btn-primary',
-          onclick: async () => {
-            const text = textarea.value.trim();
-            if (text) chat.metadata.summary = { ...summary, text };
-            else delete chat.metadata.summary;
-            await persistChatMetadata(chat);
-            overlay.close();
-            if (isOnScreen(chat)) renderChat();
-            toast(t('chat.summaryUpdated'), 'ok');
-          },
-        }, t('common.save')))
-    )
-  );
-  const overlay = modal(content, { width: 620 });
-}
-
-/** Quick model switcher on the toolbar model chip. */
-function openModelSwitcher() {
-  const s = state.settings;
-  const content = el('div', {}, el('h2', {}, t('chat.model')));
-  const results = el('div', { class: 'search-results' });
-  const pick = (provider, model) => {
-    s.activeAPI = provider;
-    s.models = s.models ?? {};
-    s.models[provider] = model;
-    // The fetched list knows the model's max context/pricing — keep both
-    const picked = available.find((m) => m.id === model);
-    if (picked) {
-      rememberModelContext(provider, model, picked.context ?? 0);
-      if (picked.pricing) rememberModelPricing(provider, model, picked.pricing);
-    }
-    // Each conversation remembers its model; new conversations use the global
-    if (state.currentChat) {
-      state.currentChat.metadata.model = { provider, model };
-      void persistChatMetadata(state.currentChat);
-    }
-    scheduleSettingsSave();
-    overlay.close();
-    if (state.view === 'chat') renderChat();
-    toast(t('chat.switchedTo', { model }), 'ok');
-  };
-  const row = (provider, model, sub) =>
-    el(
-      'div',
-      { class: 'list-row', role: 'option', tabindex: 0, onclick: () => pick(provider, model), onkeydown: activateOnEnter(() => pick(provider, model)) },
-      el('div', { class: 'list-main' },
-        el('div', { class: 'list-title' }, model),
-        el('div', { class: 'list-sub' }, sub ?? PROVIDERS[provider].label))
-    );
-
-  const recents = (s.recentModels ?? []).filter(
-    (r) => PROVIDERS[r.provider] && !(r.provider === s.activeAPI && r.model === apiConfig().model)
-  );
-  const filter = el('input', { type: 'text', placeholder: t('chat.searchModels') });
-  let available = [];
-  const renderList = () => {
-    clear(results);
-    const q = filter.value.trim().toLowerCase();
-    if (!q && recents.length) {
-      results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.recent')));
-      for (const r of recents.slice(0, 5)) results.append(row(r.provider, r.model));
-    }
-    const matches = available.filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name ?? '').toLowerCase().includes(q));
-    if (available.length) {
-      results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.providerModels', { label: PROVIDERS[s.activeAPI].label })));
-      for (const m of matches.slice(0, 30)) {
-        const parts = [];
-        if (m.name && m.name !== m.id) parts.push(m.name);
-        if (m.context) parts.push(t('chat.ctxTokens', { count: m.context.toLocaleString() }));
-        const price = formatModelPricing(m.pricing);
-        if (price) parts.push(price);
-        results.append(row(s.activeAPI, m.id, parts.join(' · ') || undefined));
-      }
-      if (!matches.length) results.append(el('p', { class: 'hint' }, t('chat.noMatchingModels')));
-    }
-  };
-  filter.addEventListener('input', renderList);
-  // Session-cached (shared with Settings), so the list is there on reopen
-  fetchModels(apiConfig())
-    .then((models) => {
-      available = models;
-      renderList();
-    })
-    .catch((err) => {
-      results.append(el('p', { class: 'hint', style: { color: 'var(--danger)' } }, t('chat.couldNotLoadModels', { msg: err.message })));
-    });
-  content.append(
-    el('div', { class: 'form-inline' }, filter),
-    results,
-    el('div', { class: 'modal-actions' },
-      el('button', { class: 'btn', onclick: () => { overlay.close(); cb.openSettings?.('api'); } }, t('chat.openAPISettings')))
-  );
-  const overlay = modal(content, { width: 520 });
-  renderList();
-  filter.focus();
-}
-
-/** Ctrl+Tab / Ctrl+Shift+Tab: cycle through the conversations. */
-export async function cycleConversation(dir) {
-  if (state.view !== 'chat') return;
-  try {
-    const list = state.conversations;
-    if (list.length < 2) return;
-    const idx = list.findIndex((c) => c.file === state.currentChat?.file);
-    const next = list[(idx + dir + list.length) % list.length];
-    if (next && next.file !== state.currentChat?.file) await selectConversation(next.file);
-  } catch (err) {
-    // Fired from a keyboard shortcut with nobody awaiting it — surface the failure
-    devLog('ERR', `could not switch conversation: ${err.message}`);
-    toast(err.message, 'error');
-  }
-}
-
-/** Remember the chat model of each send for the quick switcher. */
-function recordRecentModel(config) {
-  const s = state.settings;
-  const entry = { provider: config.provider, model: config.model };
-  const list = (s.recentModels ?? []).filter((r) => !(r.provider === entry.provider && r.model === entry.model));
-  list.unshift(entry);
-  s.recentModels = list.slice(0, 8);
-  scheduleSettingsSave();
-}
-
 // ---------------------------------------------------------------------------
 // History & search modals
-
-/**
- * Show `file` of `character` in the chat view, making that character the
- * selection first when it is not (a search hit or a history row can belong to
- * someone other than who is selected by the time it is clicked). Resolves to
- * whether that conversation ended up on screen.
- */
-async function openChatOf(character, file) {
-  const live = character;
-  if (!live) return false;
-  const token = ++selectionSeq;
-  // Also when coming from another view: a chat painted while the app still
-  // believes it is in Settings would render nothing that is sent from it
-  state.view = 'chat';
-  if (state.selectedCharacter !== live) {
-    state.selectedCharacter = live;
-    cb.renderSidebar?.();
-  }
-  await loadChat(file, token, live);
-  return token === selectionSeq && isCurrentConversation(live.card.data.name, file);
-}
-
-export async function openHistory() {
-  if (!state.selectedCharacter) return;
-  // The dialog is this character's history for as long as it is open; every
-  // action in it works on that character, whoever is selected by then.
-  const character = state.selectedCharacter;
-  const charName = character.card.data.name;
-  const chats = await window.tavern.chats.list(charName);
-  const content = el(
-    'div',
-    {},
-    el(
-      'div',
-      { class: 'modal-head' },
-      el('h2', {}, t('chat.chatHistory')),
-      el('button', {
-        class: 'btn btn-small',
-        title: t('chat.importChatTitle'),
-        onclick: async () => {
-          if (await importChatFile(character)) overlay.close();
-        },
-      }, t('chat.importChat'))
-    )
-  );
-  const list = el('div', { class: 'search-results' });
-  if (!chats.length) list.append(el('p', { style: { color: 'var(--text-dim)' } }, t('chat.noPreviousChats')));
-  for (const chatInfo of chats) {
-    const isCurrent = isCurrentConversation(charName, chatInfo.file);
-    const open = async () => { overlay.close(); await openChatOf(character, chatInfo.file); };
-    list.append(
-      el(
-        'div',
-        { class: 'list-row', role: 'button', tabindex: 0, onkeydown: activateOnEnter(open) },
-        el(
-          'div',
-          { class: 'list-main', onclick: open },
-          // The conversation's name, as the sidebar shows it; the date it
-          // was started is the detail
-          el('div', { class: 'list-title' }, `${chatInfo.metadata?.title || truncateChars(stripMarkdown(chatInfo.preview ?? ''), 40) || t('sidebar.newConversation')}${isCurrent ? t('chat.currentMarker') : ''}`),
-          el('div', { class: 'list-sub' }, `${new Date(chatInfo.metadata?.create_date ?? chatInfo.mtime).toLocaleString(currentLocale())} · ${t('common.nMessages', { count: chatInfo.messageCount })}`)
-        ),
-        iconBtn({ class: 'btn-icon', title: t('chat.exportChat'), 'aria-label': t('chat.exportChat'), label: t('label.export'), onclick: () => openExportDialog(charName, chatInfo.file) }, icon('export')),
-        iconBtn({
-          class: 'btn-icon',
-          title: t('chat.deleteChat'),
-          'aria-label': t('chat.deleteChat'),
-          label: t('label.delete'),
-          onclick: async () => {
-            const ok = await confirmDialog(t('chat.deleteChatConfirm'));
-            if (!ok) return;
-            if (!(await removeConversation(charName, chatInfo.file))) return;
-            await refreshConversations();
-            overlay.close();
-            // Move on only if the deleted chat is the one on screen NOW (not
-            // "was when the dialog opened")
-            if (isCurrentConversation(charName, chatInfo.file)) {
-              const remaining = await window.tavern.chats.list(charName);
-              if (!isCurrentConversation(charName, chatInfo.file)) {
-                // the user opened something else while the list loaded
-              } else if (remaining.length) {
-                await openChatOf(character, remaining[0].file);
-              } else {
-                await newChat({ character });
-              }
-            }
-            toast(t('chat.chatDeleted'));
-          },
-        }, icon('trash'))
-      )
-    );
-  }
-  content.append(list);
-  const overlay = modal(content, { width: 580 });
-}
-
-async function exportChat(charName, file, format) {
-  try {
-    const saved = await window.tavern.chats.export(charName, file, format);
-    if (saved) toast(t('chat.chatExported'), 'ok');
-  } catch (err) {
-    toast(t('common.exportFailed', { msg: err.message }), 'error');
-  }
-}
-
-/** Export the open chat from the toolbar (history modal covers older chats). */
-function exportCurrentChat() {
-  const chat = state.currentChat;
-  const charName = ownerOf(chat);
-  if (!chat || charName == null) return;
-  openExportDialog(charName, chat.file, chat);
-}
-
-/**
- * Pick an export format for a conversation. `chat` is its loaded copy when
- * there is one (the conversation on screen): only then can it also be copied
- * to the clipboard as text.
- */
-function openExportDialog(charName, file, chat = null) {
-  const content = el(
-    'div',
-    {},
-    el('h2', {}, t('chat.exportChat')),
-    el(
-      'div',
-      { class: 'modal-actions', style: { justifyContent: 'flex-start' } },
-      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(charName, file, 'markdown'); } }, t('chat.exportMarkdown')),
-      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(charName, file, 'jsonl'); } }, t('chat.exportJSONL')),
-      chat
-        ? el('button', {
-            class: 'btn',
-            onclick: () => {
-              navigator.clipboard.writeText(
-                chat.messages.map((m) => `${m.name}: ${m.mes}`).join('\n\n')
-              );
-              overlay.close();
-              toast(t('chat.copiedToClipboard'), 'ok');
-            },
-          }, t('chat.copyAsText'))
-        : null
-    )
-  );
-  const overlay = modal(content, { width: 420 });
-}
-
-/** Import a SillyTavern/OpenChat JSONL chat file as a conversation. */
-async function importChatFile(character) {
-  // The character the history dialog was opened for — the file picker below
-  // is a long await, and the import belongs to that character throughout
-  const charName = character.card.data.name;
-  const files = await window.tavern.dialog.openFile({
-    filters: [{ name: t('chat.filterChatJSONL'), extensions: ['jsonl'] }],
-  });
-  if (!files?.[0]) return false;
-  try {
-    const { file, badLines } = await window.tavern.chats.import(charName, files[0]);
-    toast(badLines ? t('chat.chatImportedSkipped', { count: badLines }) : t('chat.chatImported'), badLines ? 'info' : 'ok');
-    await refreshConversations();
-    await openChatOf(character, file);
-    return true;
-  } catch (err) {
-    toast(t('common.importFailed', { msg: err.message }), 'error');
-    return false;
-  }
-}
-
-export function openSearch(initialQuery = '', initialScope = 'current') {
-  const content = el('div', {}, el('h2', {}, t('chat.search')));
-  const input = el('input', { type: 'text', placeholder: t('chat.searchMessages'), value: initialQuery });
-  const scope = el(
-    'select',
-    { style: { width: 'auto' } },
-    el('option', { value: 'current' }, t('chat.scopeCurrent')),
-    el('option', { value: 'all' }, t('chat.scopeAll'))
-  );
-  scope.value = initialScope;
-  const results = el('div', { class: 'search-results' });
-  content.append(el('div', { class: 'form-inline' }, input, scope), results);
-  const overlay = modal(content, { width: 620 });
-
-  // Query token: a slow global search that resolves after the user typed
-  // more must not paint stale rows over the newer query's results.
-  let querySeq = 0;
-  async function run() {
-    const mine = ++querySeq;
-    const q = input.value.trim();
-    clear(results);
-    if (q.length < 2) return;
-    if (scope.value === 'current' && state.currentChat) {
-      const matches = [];
-      const folded = foldText(q);
-      const messages = state.currentChat.messages;
-      // Same cap as global search: a common word in a huge chat would
-      // otherwise build thousands of result rows in one synchronous pass
-      for (let index = 0; index < messages.length && matches.length < 200; index++) {
-        const m = messages[index];
-        if (foldText(m.mes ?? '').includes(folded)) matches.push({ m, index });
-      }
-      if (!matches.length) results.append(el('p', { style: { color: 'var(--text-dim)' } }, t('common.noMatches')));
-      const chat = state.currentChat;
-      for (const { m, index } of matches) {
-        results.append(
-          searchRow(m.name, snippetAround(m.mes ?? '', folded), q, () => {
-            overlay.close();
-            if (chat !== state.currentChat) return; // the list was for another conversation
-            showChatView();
-            jumpToMessage(index);
-          })
-        );
-      }
-    } else {
-      // "All chats" means every conversation with the assistant
-      const hits = await window.tavern.chats.search(q, ASSISTANT_NAME);
-      if (mine !== querySeq) return; // superseded by a newer query
-      if (!hits.length) results.append(el('p', { style: { color: 'var(--text-dim)' } }, t('common.noMatches')));
-      for (const hit of hits) {
-        results.append(
-          searchRow(`${hit.characterName} · ${hit.name}`, hit.snippet, q, async () => {
-            // openChatOf brings the chat view up; the jump only happens if
-            // the conversation really got on screen
-            overlay.close();
-            if (await openChatOf(ASSISTANT_CHARACTER, hit.file)) jumpToMessage(hit.index);
-          })
-        );
-      }
-    }
-  }
-  let timer;
-  input.addEventListener('input', () => {
-    clearTimeout(timer);
-    timer = setTimeout(run, 250);
-  });
-  scope.addEventListener('change', run);
-  if (initialQuery) run();
-  input.focus();
-}
-
-/** Enter/Space on a focusable non-button row activates it like a click. */
-function activateOnEnter(fn) {
-  return (e) => {
-    if (e.target !== e.currentTarget) return; // buttons inside the row handle their own keys
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      fn();
-    }
-  };
-}
-
-/** Bring the chat view back if another view (settings, characters) is showing. */
-function showChatView() {
-  if (state.view === 'chat') return;
-  state.view = 'chat';
-  renderChat();
-  cb.renderSidebar?.();
-}
-
-/**
- * The stretch of `text` around its first match of the folded query — a hit
- * deep in a long message must show the hit, not the message's opening lines.
- * foldText is length-preserving, so the folded index maps onto the original.
- */
-function snippetAround(text, foldedQuery) {
-  const idx = foldText(text).indexOf(foldedQuery);
-  if (idx < 0) return text.slice(0, 200);
-  const start = Math.max(0, idx - 60);
-  const end = Math.min(text.length, idx + foldedQuery.length + 120);
-  return (start > 0 ? '…' : '') + text.slice(start, end) + (end < text.length ? '…' : '');
-}
-
-function searchRow(title, text, q, onclick) {
-  const snippet = el('div', { class: 'list-sub search-snippet' });
-  // Highlight on the RAW text and escape each segment separately: matching
-  // against escaped HTML would let a query like "amp" hit inside "&amp;".
-  // Matches are located in the folded text — the same case- and
-  // accent-insensitive comparison the search itself uses ("jose" finds
-  // "José") — and cut out of the original by index.
-  const raw = (text ?? '').slice(0, 260);
-  const folded = foldText(raw);
-  const needle = foldText(q);
-  const parts = [];
-  let at = 0;
-  for (let hit = needle ? folded.indexOf(needle) : -1; hit !== -1; hit = folded.indexOf(needle, at)) {
-    parts.push(escapeHtml(raw.slice(at, hit)), `<mark>${escapeHtml(raw.slice(hit, hit + needle.length))}</mark>`);
-    at = hit + needle.length;
-  }
-  parts.push(escapeHtml(raw.slice(at)));
-  snippet.innerHTML = parts.join('');
-  return el(
-    'div',
-    { class: 'list-row', role: 'button', tabindex: 0, onclick, onkeydown: activateOnEnter(onclick) },
-    el('div', { class: 'list-main' }, el('div', { class: 'list-title' }, title), snippet)
-  );
-}
 
 // The message a jump last landed on, and the timer that takes its ring off
 let jumpTarget = null;

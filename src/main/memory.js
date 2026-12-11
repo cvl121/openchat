@@ -15,8 +15,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { dataDir, safeChild, sanitizeFilename, removeFile } from './storage.js';
-import { ASSISTANT_NAME } from '../shared/assistant.js';
+import { dataDir, assistantChatsDir, documentsDir, safeChild, removeFile } from './dataFolder.js';
+import { sanitizeFilename } from '../shared/filenames.js';
 import { truncateChars } from '../shared/text.js';
 import { t } from '../shared/i18n.js';
 import { DOCUMENT_EXTENSIONS, isDocumentFile } from '../shared/documentTypes.js';
@@ -200,12 +200,6 @@ function indexDir() {
 }
 function dbPath() {
   return path.join(indexDir(), 'memory.db');
-}
-function chatsDir() {
-  return path.join(dataDir(), 'chats', sanitizeFilename(ASSISTANT_NAME));
-}
-function documentsDir() {
-  return path.join(dataDir(), 'documents');
 }
 
 function openDatabase() {
@@ -407,7 +401,7 @@ function readRange(full, from, to) {
  * rewrite) re-reads the file.
  */
 async function indexChat(file, stat) {
-  const full = path.join(chatsDir(), file);
+  const full = path.join(assistantChatsDir(), file);
   const d = database();
   const known = sourceRow(d, 'chat', file);
   if (known && known.size === stat.size && known.mtime === stat.mtimeMs) return false;
@@ -445,10 +439,16 @@ async function indexChat(file, stat) {
   // written does not parse and is skipped, and because the indexed part then
   // does not end in a newline, the next change re-reads the file.
   const buffer = await fs.promises.readFile(full);
+  // The conversation may have been deleted while the file was being read (its
+  // index entry went with it, see forgetChat): then there is nothing to index
+  if (!fs.existsSync(full)) return false;
   const { title, messages, nextSeq } = parseChatLines(splitLines(buffer.toString('utf8')));
   const firstUser = messages.find((m) => m.role === 'user');
   transaction((tx) => {
-    let id = known?.id;
+    // Looked up again, not taken from before the read: an entry removed in
+    // the meantime must not have passages written under its old id, which the
+    // next new source could be given
+    let id = sourceRow(tx, 'chat', file)?.id;
     if (id) deleteChunks(tx, id);
     else id = tx.prepare("INSERT INTO sources(kind, ref) VALUES ('chat', ?)").run(file).lastInsertRowid;
     insertPassages(tx, id, withQuestions(messages));
@@ -504,7 +504,7 @@ let syncAgain = false;
 
 async function runSync() {
   const d = database();
-  const present = { chat: listFiles(chatsDir(), isChatFile), doc: listFiles(documentsDir(), isDocumentFile) };
+  const present = { chat: listFiles(assistantChatsDir(), isChatFile), doc: listFiles(documentsDir(), isDocumentFile) };
   // Files that are gone take their passages with them
   for (const kind of ['chat', 'doc']) {
     const names = new Set(present[kind].map((f) => f.file));
@@ -739,7 +739,7 @@ export function search({ query, conversations = true, documents = true, exclude 
     if (covered.get(row.id) < enough && marks.get(row.id) < 2) continue;
     if ((perSource.get(row.source_id) ?? 0) >= PER_SOURCE) continue;
     // The file may have gone since the last sync (deleted outside the app)
-    const dir = row.kind === 'chat' ? chatsDir() : documentsDir();
+    const dir = row.kind === 'chat' ? assistantChatsDir() : documentsDir();
     if (!fs.existsSync(path.join(dir, row.ref))) {
       forget(row.kind, row.ref);
       continue;

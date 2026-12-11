@@ -11,7 +11,7 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 - `npm start` — run the app (`electron .`)
 - `npm test` — `node --test tests/*.test.js` (pure Node; nothing needs Electron)
 - `node --test tests/<name>.test.js` — one test file
-- `npm run test:e2e` — `node --test tests/e2e/*.e2e.js`: starts the real app on a throwaway data folder and drives its window (about ten seconds; a window opens on screen). Not part of `npm test` or CI.
+- `npm run test:e2e` — `node --test tests/e2e/*.e2e.js`: starts the real app on a throwaway data folder and drives its window (about twenty seconds; windows open on screen). Three stories: `chat.e2e.js` (everything done to a conversation), `memory.e2e.js`, `agents.e2e.js`. Not part of `npm test` or CI.
 - `npm run lint` — ESLint flat config (`eslint.config.js`)
 
 ## Before you call a change done
@@ -22,19 +22,21 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 ## Architecture
 - `src/main/` — main process (ESM).
   - `main.js` — window, menu, `tavern://` protocol, startup, the proxy-aware `systemFetch`.
-  - `ipc.js` — every IPC handler. `preload.cjs` — the only CommonJS file; exposes `window.tavern`, the renderer's whole reach.
-  - `storage.js` — settings, chats (JSONL, written through a worker), presets, uploads, data-folder import.
+  - `ipc.js` — every IPC handler, one `register…` function per area. `preload.cjs` — the only CommonJS file; exposes `window.tavern`, the renderer's whole reach.
+  - `storage.js` — the store in one import: it re-exports `dataFolder.js` (where the data folder is, safe child paths, atomic write, trash), `settingsStore.js` (settings, API keys, the command-line agent switches) and `chatStore.js` (conversations as JSONL, written through a worker), and adds uploads, presets and data-folder import.
   - `llm.js` — request building and streaming for every provider.
+  - `cliAgents.js` — command-line agents (Claude Code, Codex CLI): finds the program the user installed, starts it for one reply, reads its output stream. Answers the same calls as `llm.js`; `ipc.js` picks one by provider id.
   - `memory.js` — recall: a full-text index (`node:sqlite`, FTS5) over the conversations and the document library, searched before every send. Lexical only; no embeddings, no dependency.
   - `openrouterAuth.js` — OpenRouter browser sign-in (PKCE with a loopback callback; the authorization URL is built in the main process, never taken from the renderer).
   - `updates.js`, `autoUpdate.js` — update check and in-app update. `zip.js` — archive reading.
 - `src/renderer/` — sandboxed UI (`index.html`, `styles.css`, `js/`, `js/views/`); talks to main only through `window.tavern`.
   - `js/app.js` — startup, appearance, onboarding, shortcuts. `js/state.js` — the shared `state` object and settings helpers.
-  - `js/views/chat.js` (the conversation, by far the largest file), `sidebar.js`, `settings.js`.
-  - `js/util.js` (`el()`, dialogs, toast), `components.js` (form rows, `iconBtn`), `icons.js`, `markdown.js`, `streamSplit.js`, `promptBuilder.js`, `imageFlow.js`, `recall.js` (what to look up for a question, how a found passage reads in the prompt).
-- `src/shared/` — Electron-free modules imported by both sides: `i18n.js` + `locales/`, `providers.js`, `whatsnew.js`, `version.js`, `filenames.js`, `text.js`, `dataurl.js`, `documentTypes.js`, `appInfo.js` (product name and release repo), `assistant.js` (the assistant's name = its chat folder).
+  - `js/views/chat.js` — the conversation: painting it, generating replies, editing. The rest of the chat view is in `js/views/chat/`, in layers that import only downwards: `session.js` (which conversation is on screen, per-conversation state, and the `hooks` through which lower modules ask for a repaint) ← `store.js` (saving), `messageCache.js`, `oneShot.js`, `attachments.js` ← `conversations.js` (list, open, new, delete, rename) ← `prompt.js`, `background.js` (title, compression) ← `dialogs/` (search, history and export, model switcher, instructions and summary) ← `chat.js`. `app.js` imports the chat view only through `chat.js`.
+  - `js/views/sidebar.js`, `js/views/settings.js`.
+  - `js/util.js` (`el()`, dialogs, toast), `components.js` (form rows, `iconBtn`), `icons.js`, `tooltips.js` (hover text: every `title` is shown by the app, not by the operating system), `markdown.js`, `streamSplit.js`, `promptBuilder.js`, `imageFlow.js`, `recall.js` (what to look up for a question, how a found passage reads in the prompt).
+- `src/shared/` — Electron-free modules imported by both sides: `i18n.js` + `locales/`, `providers.js`, `whatsnew.js`, `version.js`, `filenames.js`, `text.js`, `dataurl.js`, `documentTypes.js`, `cliAgents.js` (the agent table, how a conversation becomes one prompt, each program's options and stream format), `appInfo.js` (product name and release repo), `assistant.js` (the assistant's name = its chat folder).
 - `tests/e2e/` — end-to-end tests. `harness.js` launches Electron with `--user-data-dir` and `--remote-debugging-port` and drives the window over the DevTools protocol, against a stand-in provider on localhost; no extra dependency, and nothing in `src/` knows about it. A native dialog cannot be driven: `pickPath()` hands the app a path the way a drop does.
-- `tests/` — `node:test` + `node:assert/strict`, one file per module. Renderer modules that are tested import nothing from the DOM at load time; keep it that way when you want a module testable.
+- `tests/` — `node:test` + `node:assert/strict`, one file per module. `imports.test.js` checks that every name imported between the app's modules is exported there (ESLint does not, and in the app a wrong name stops the page from starting). Renderer modules that are tested import nothing from the DOM at load time; keep it that way when you want a module testable.
 - The only runtime dependency is `electron-updater`. Everything else is devDependencies. Do not add a dependency, a bundler or a framework without being asked.
 
 ## Rules
@@ -44,6 +46,7 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 - The renderer is untrusted. A new capability is an IPC handler in `ipc.js` plus its entry in `preload.cjs`; a path that comes from the renderer is accepted only if the user picked it (`assertMinted`). Procedure: skill `add-ipc-channel`.
 - Files listed under "Sibling repository" in `CONTRIBUTING.md` stay byte-identical with StoryChat; a change to one of them goes to both repos. Keep such a change free of anything only one product has.
 - Provider defaults, endpoints, and key URLs live only in `src/shared/providers.js`.
+- Command-line agents (`cliAgents.js`): the app starts the program the user installed, as published, with documented options, and nothing else. Never ship, patch or wrap the program; never read, store or pass on its sign-in or tokens; never start it with an option that lets it run commands or change files (`claudeCodeArgs`/`codexCliArgs` and their tests hold the list); never through a shell. The two switches (`settings.cliAgents`) belong to the main process: they change only in `storage.setCliAgents`, after a native confirmation, and `saveSettings` ignores what the page sends for them. The program's name comes from the table, never from the page. They are not in `providers.js` (a sibling file): `state.js` joins the two tables for the views.
 - Network requests in the main process go through the injected fetch (`setFetch` in `llm.js`, `fetchImpl` in `ipc.js`), not the global `fetch`: only the injected one follows the system proxy.
 - Controls use the stroke icons in `src/renderer/js/icons.js` (`icon('name')`), never emoji or stray glyphs; every colour is one `light-dark(light, dark)` value in `styles.css`.
 - Every release: add a `WHATS_NEW` entry at the top of `src/shared/whatsnew.js` (`en` required), then bump `package.json` version — the whatsnew test checks they match. Full procedure: `RELEASING.md` (skill `release`).
