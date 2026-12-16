@@ -2,7 +2,7 @@
 
 Electron desktop app for general AI chat (one built-in assistant). Vanilla JS, ESM, no bundler, no framework, no build step.
 
-Role-play (characters, personas, world lore) is NOT part of this app: it lives in the sibling repo `cvl121/storychat` (private), which was split off from this codebase. Do not add it back here.
+Role-play (characters, personas, world lore) is NOT part of this app: it lives in `cvl121/storychat` (private), which was split off from this codebase. Do not add it back here. The two are separate apps now: no file has to stay identical with StoryChat, and a change here is not carried over there. Port a fix only when asked to, by hand, and only where it applies.
 
 `CLAUDE.md` only imports this file. Edit this file, not that one.
 
@@ -17,7 +17,6 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 ## Before you call a change done
 1. `npm run lint && npm test`. CI (`.github/workflows/test.yml`) runs both, lint first, on Ubuntu and Windows: no POSIX-only paths or shell assumptions in code or tests.
 2. A change to what the user sees is not verified by `npm test`: it never opens a window. Run `npm run test:e2e`, and add a step to it for a new flow. For how something looks, run the app and look at it (skill `run-openchat`).
-3. If you touched a sibling file (see Rules), say so in your summary. The maintainer carries it to StoryChat (skill `sync-sibling`).
 
 ## Architecture
 - `src/main/` — main process (ESM).
@@ -44,10 +43,9 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 - Every conversation is stored under `chats/Assistant/`. The main process pins all `chats:*` IPC calls to that folder and serves only `uploads/` over `tavern://`. An existing data folder may still hold `characters/`, `worlds/`, `User Avatars/`, `user/personas.json` and other folders under `chats/` from before the split: never read, write, move or delete them (storage tests enforce this).
 - Recall (`memory.js`): `index/memory.db` is derived data, rebuilt from `chats/Assistant/*.jsonl` and `documents/` at any time; never store anything only there. Recall is off until the user turns it on, because what it finds is sent to the provider. A deleted conversation or document must leave the index in the same step, and `search` uses nothing from a file that has changed since it was indexed (a deleted message must not be sent). What a reply was given is recorded on it (`extra.sources`) and shown.
 - The renderer is untrusted. A new capability is an IPC handler in `ipc.js` plus its entry in `preload.cjs`; a path that comes from the renderer is accepted only if the user picked it (`assertMinted`). Procedure: skill `add-ipc-channel`.
-- Files listed under "Sibling repository" in `CONTRIBUTING.md` stay byte-identical with StoryChat; a change to one of them goes to both repos. Keep such a change free of anything only one product has.
 - Provider defaults, endpoints, and key URLs live only in `src/shared/providers.js`.
 - Accounts with Anthropic and OpenAI (a Claude or ChatGPT subscription) are used only through their makers' own programs. The app has no sign-in of its own for them and must not get one (no "Sign in with ChatGPT", no Claude login, no reading of a program's stored tokens): their terms allow a subscription in their own programs, not in a third party's. An API key the user pastes is the only other way in. (OpenRouter's browser sign-in is a different thing: OpenRouter offers it to apps.)
-- Command-line agents (`cliAgents.js`): the app starts the program the user installed, as published, with documented options, and nothing else. Never ship, patch or wrap the program; never read, store or pass on its sign-in or tokens; never start it with an option that lets it run commands or change files (`claudeCodeArgs`/`codexCliArgs` and their tests hold the list); never through a shell. The two switches (`settings.cliAgents`) belong to the main process: they change only in `storage.setCliAgents`, after a native confirmation, and `saveSettings` ignores what the page sends for them. The program's name comes from the table, never from the page. What a program may read, when the user allows it, is `readableDirs()`: documents, conversations, uploads; never `user/` (settings and API keys). They are not in `providers.js` (a sibling file): `state.js` joins the two tables for the views.
+- Command-line agents (`cliAgents.js`): the app starts the program the user installed, as published, with documented options, and nothing else. Never ship, patch or wrap the program; never read, store or pass on its sign-in or tokens; never start it with an option that lets it run commands or change files (`claudeCodeArgs`/`codexCliArgs` and their tests hold the list); never through a shell. The two switches (`settings.cliAgents`) belong to the main process: they change only in `storage.setCliAgents`, after a native confirmation, and `saveSettings` ignores what the page sends for them. The program's name comes from the table, never from the page. What a program may read, when the user allows it, is `readableDirs()`: documents, conversations, uploads; never `user/` (settings and API keys). They are not in `providers.js` (the providers reached over an API): `state.js` joins the two tables for the views.
 - Network requests in the main process go through the injected fetch (`setFetch` in `llm.js`, `fetchImpl` in `ipc.js`), not the global `fetch`: only the injected one follows the system proxy.
 - Controls use the stroke icons in `src/renderer/js/icons.js` (`icon('name')`), never emoji or stray glyphs; every colour is one `light-dark(light, dark)` value in `styles.css`.
 - Every release: add a `WHATS_NEW` entry at the top of `src/shared/whatsnew.js` (`en` required), then bump `package.json` version — the whatsnew test checks they match. Full procedure: `RELEASING.md` (skill `release`).
@@ -61,5 +59,5 @@ Step-by-step procedures for recurring tasks live in `.claude/skills/<name>/SKILL
 - `run-openchat` — launch and drive the real app (click, type, screenshot) to verify a UI change.
 - `add-ui-string` — add, rename or remove a user-facing string in all four locales.
 - `add-ipc-channel` — give the renderer a new main-process capability, or push an event to it.
-- `sync-sibling` — find which sibling files have drifted from StoryChat and carry a change across.
+- `port-to-storychat` — port a fix to StoryChat by hand, where it applies there. Run it only when the maintainer asks for it.
 - `release` — cut a release. Run it only when the maintainer asks for a release.
