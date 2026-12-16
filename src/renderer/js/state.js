@@ -155,13 +155,16 @@ export function isCurrentChatGenerating() {
 // --- Model context cache -------------------------------------------------------
 // settings.modelContextCache: {"provider|modelId": tokens} — the advertised max
 // context of models that have actually been used or picked. 0 records "the
-// provider doesn't report one" so auto mode doesn't refetch on every send.
+// provider doesn't report one" so auto mode doesn't refetch on every send. A
+// list without a size (an agent's, or the offline fallback) says nothing about
+// the model: it never replaces a size that is known.
 
 export function rememberModelContext(provider, model, contextSize) {
   if (!model) return;
   const cache = (state.settings.modelContextCache ??= {});
   const key = `${provider}|${model}`;
   const value = contextSize > 0 ? contextSize : 0;
+  if (!value && knownModelContext(provider, model) > 0) return;
   if (cache[key] !== value) {
     cache[key] = value;
     scheduleSettingsSave();
@@ -171,7 +174,8 @@ export function rememberModelContext(provider, model, contextSize) {
 /** Advertised max context for a model, 0 if known-unreported, undefined if never looked up. */
 export function knownModelContext(provider, model) {
   // A command-line agent's models are not listed with sizes: the table holds a floor for all of them
-  return state.settings?.modelContextCache?.[`${provider}|${model}`] ?? PROVIDERS[provider]?.context;
+  const cached = state.settings?.modelContextCache?.[`${provider}|${model}`];
+  return cached || (PROVIDERS[provider]?.context ?? cached);
 }
 
 // settings.modelPricingCache: {"provider|modelId": {inPerM, outPerM}} — USD per

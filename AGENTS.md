@@ -11,7 +11,7 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 - `npm start` — run the app (`electron .`)
 - `npm test` — `node --test tests/*.test.js` (pure Node; nothing needs Electron)
 - `node --test tests/<name>.test.js` — one test file
-- `npm run test:e2e` — `node --test tests/e2e/*.e2e.js`: starts the real app on a throwaway data folder and drives its window (about twenty seconds; windows open on screen). Three stories: `chat.e2e.js` (everything done to a conversation), `memory.e2e.js`, `agents.e2e.js`. Not part of `npm test` or CI.
+- `npm run test:e2e` — `node --test tests/e2e/*.e2e.js`: starts the real app on a throwaway data folder and drives its window (about twenty seconds; windows open on screen). Four stories: `chat.e2e.js` (everything done to a conversation), `memory.e2e.js`, `agents.e2e.js`, `recovery.e2e.js` (a conversation that cannot be shown, a blank reply). Not part of `npm test` or CI.
 - `npm run lint` — ESLint flat config (`eslint.config.js`)
 
 ## Before you call a change done
@@ -26,7 +26,7 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
   - `storage.js` — the store in one import: it re-exports `dataFolder.js` (where the data folder is, safe child paths, atomic write, trash), `settingsStore.js` (settings, API keys, the command-line agent switches) and `chatStore.js` (conversations as JSONL, written through a worker), and adds uploads, presets and data-folder import.
   - `llm.js` — request building and streaming for every provider.
   - `cliAgents.js` — command-line agents (Claude Code, Codex CLI): finds the program the user installed, starts it for one reply, reads its output stream. Answers the same calls as `llm.js`; `ipc.js` picks one by provider id.
-  - `memory.js` — recall: a full-text index (`node:sqlite`, FTS5) over the conversations and the document library, searched before every send. Lexical only; no embeddings, no dependency.
+  - `memory.js` — recall: a full-text index (`node:sqlite`, FTS5) over the conversations and the document library, brought up to date and searched before every send (`recall`). Lexical only; no embeddings, no dependency.
   - `openrouterAuth.js` — OpenRouter browser sign-in (PKCE with a loopback callback; the authorization URL is built in the main process, never taken from the renderer).
   - `updates.js`, `autoUpdate.js` — update check and in-app update. `zip.js` — archive reading.
 - `src/renderer/` — sandboxed UI (`index.html`, `styles.css`, `js/`, `js/views/`); talks to main only through `window.tavern`.
@@ -42,7 +42,7 @@ Role-play (characters, personas, world lore) is NOT part of this app: it lives i
 ## Rules
 - Every user-facing string goes through `t('key')` from `src/shared/i18n.js`; add the key to all of `en`, `es`, `ja`, `zh-CN` in `src/shared/locales/` (the i18n test enforces key parity, placeholder preservation, that every key is used, and that every literal key passed to `t()` exists). Procedure: skill `add-ui-string`.
 - Every conversation is stored under `chats/Assistant/`. The main process pins all `chats:*` IPC calls to that folder and serves only `uploads/` over `tavern://`. An existing data folder may still hold `characters/`, `worlds/`, `User Avatars/`, `user/personas.json` and other folders under `chats/` from before the split: never read, write, move or delete them (storage tests enforce this).
-- Recall (`memory.js`): `index/memory.db` is derived data, rebuilt from `chats/Assistant/*.jsonl` and `documents/` at any time; never store anything only there. Recall is off until the user turns it on, because what it finds is sent to the provider. A deleted conversation or document must leave the index in the same step. What a reply was given is recorded on it (`extra.sources`) and shown.
+- Recall (`memory.js`): `index/memory.db` is derived data, rebuilt from `chats/Assistant/*.jsonl` and `documents/` at any time; never store anything only there. Recall is off until the user turns it on, because what it finds is sent to the provider. A deleted conversation or document must leave the index in the same step, and `search` uses nothing from a file that has changed since it was indexed (a deleted message must not be sent). What a reply was given is recorded on it (`extra.sources`) and shown.
 - The renderer is untrusted. A new capability is an IPC handler in `ipc.js` plus its entry in `preload.cjs`; a path that comes from the renderer is accepted only if the user picked it (`assertMinted`). Procedure: skill `add-ipc-channel`.
 - Files listed under "Sibling repository" in `CONTRIBUTING.md` stay byte-identical with StoryChat; a change to one of them goes to both repos. Keep such a change free of anything only one product has.
 - Provider defaults, endpoints, and key URLs live only in `src/shared/providers.js`.

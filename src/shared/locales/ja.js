@@ -105,6 +105,8 @@ export const ja = {
   'chat.thinking': '思考中…（約 {tokens} トークン）',
   'chat.resizeInputTitle': 'ドラッグで入力欄のサイズを変更 · ダブルクリックでリセット',
   'chat.thinkingExhausted': 'モデルが応答予算のすべてを思考に費やし、返答を生成できませんでした。設定 → 生成 で最大トークン数を上げるか、推論の深さを下げてください。',
+  'chat.replyBlocked': 'プロバイダーがこの返答をブロックしました（{reason}）。メッセージを言い換えるか、別のモデルに切り替えてください。',
+  'chat.replyEmpty': 'モデルから空の返答が返されました。',
   'chat.attachmentView': '{name} — クリックで表示',
   'chat.saveImage': '画像を保存…',
   'chat.saveImageTitle': '画像を保存（デフォルトはダウンロードフォルダ）',
@@ -181,6 +183,7 @@ export const ja = {
   'chat.recalledFrom': '参照元',
   'chat.openRecalled': 'この会話を参照されたメッセージの位置で開く',
   'chat.recalledDocument': 'ライブラリ内のドキュメント',
+  'chat.openFailed': '「{name}」を開けませんでした: {msg}',
   'chat.recalledGone': 'その会話はもう存在しません。',
 
   // Image flow

@@ -251,7 +251,12 @@ const errorText = (value) => {
   return value.message ?? value.error?.message ?? JSON.stringify(value);
 };
 
-/** One line of Codex CLI's stream (`codex exec --json`) as the same events. Codex delivers each message whole. */
+/**
+ * One line of Codex CLI's stream (`codex exec --json`) as the same events.
+ * Codex delivers each message whole. It also reports as an `error` what it goes
+ * on to recover from (a dropped connection it is reconnecting), so {completed}
+ * marks the turn that ended well: an error before it was not the end.
+ */
 export function readCodexCliLine(line) {
   const o = parseLine(line);
   if (!o) return [];
@@ -263,7 +268,7 @@ export function readCodexCliLine(line) {
   }
   if (o.type === 'turn.completed') {
     const u = o.usage ?? {};
-    return [{ usage: { inTokens: u.input_tokens ?? 0, outTokens: u.output_tokens ?? 0 } }];
+    return [{ usage: { inTokens: u.input_tokens ?? 0, outTokens: u.output_tokens ?? 0 } }, { completed: true }];
   }
   if (o.type === 'turn.failed') return [{ error: errorText(o.error) || 'Codex CLI could not finish the turn' }];
   if (o.type === 'error') return [{ error: errorText(o.message ?? o.error) || 'Codex CLI reported an error' }];

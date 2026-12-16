@@ -1490,3 +1490,24 @@ test('a volatile block does not carry the conversation cache breakpoint: the mes
     await server.close();
   }
 });
+
+test('a prompt Gemini blocks surfaces its reason, though no candidate comes back', async () => {
+  const params = { max_tokens: 10, temperature: 1, top_p: 1 };
+  const blocked = { promptFeedback: { blockReason: 'PROHIBITED_CONTENT' } };
+  try {
+    for (const stream of [true, false]) {
+      setFetch(async () => new Response(stream ? `data: ${JSON.stringify(blocked)}\n\n` : JSON.stringify(blocked)));
+      let reason = null;
+      const text = await sendMessage(
+        [{ role: 'user', content: 'q' }],
+        { provider: 'gemini', model: 'm', apiKey: 'k', params: { ...params, stream_response: stream } },
+        () => {},
+        { onFinishReason: (r) => (reason = r) }
+      );
+      assert.equal(text, '');
+      assert.equal(reason, 'PROHIBITED_CONTENT');
+    }
+  } finally {
+    setFetch(null);
+  }
+});

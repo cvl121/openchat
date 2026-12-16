@@ -35,10 +35,11 @@ export function makeDataFolder(seed) {
 
 /**
  * A stand-in for an OpenAI-compatible provider. `requests` collects the chat
- * request bodies; `reply` is the text the next streamed answer carries.
+ * request bodies; `reply` is the text the next streamed answer carries, and
+ * `finishReason` why it says it stopped.
  */
 export async function startProvider() {
-  const provider = { requests: [], reply: 'Mock reply.' };
+  const provider = { requests: [], reply: 'Mock reply.', finishReason: 'stop' };
   const server = http.createServer((request, response) => {
     let body = '';
     request.on('data', (chunk) => (body += chunk));
@@ -58,7 +59,7 @@ export async function startProvider() {
       provider.requests.push(parsed);
       response.writeHead(200, { 'Content-Type': 'text/event-stream' });
       response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: provider.reply } }] })}\n\n`);
-      response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: provider.finishReason }] })}\n\n`);
       response.end('data: [DONE]\n\n');
     });
   });

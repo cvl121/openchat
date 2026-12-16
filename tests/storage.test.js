@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   initStorage,
   loadSettings,
@@ -693,7 +694,7 @@ test('search: a line that is not a message does not end the scan of its conversa
   fs.writeFileSync(path.join(dir, 'odd.jsonl'), '{}\nnull\n"text"\n{"name":"A","mes":42}\n{"name":"A","mes":"oddline-needle here"}\n');
   const hits = await searchChats('oddline-needle', 'Oddlines');
   assert.equal(hits.length, 1);
-  assert.equal(hits[0].index, 3);
+  assert.equal(hits[0].index, 1); // as the conversation is loaded: null and "text" are no messages
 });
 
 test('importDataFolder: brings the library documents, text files only, and never the index', async () => {
@@ -764,4 +765,115 @@ test('a conversation file is one whatever the case of its extension', async () =
   assert.deepEqual((await listChats('Cased')).map((c) => c.file), ['Old.JSONL']);
   const hits = await searchChats('quokka', 'Cased');
   assert.deepEqual(hits.map((h) => [h.file, h.title]), [['Old.JSONL', 'Upper']]);
+});
+
+test('chats: what is no message is left out of a loaded conversation, and a message without a text gets an empty one', async () => {
+  const dir = path.join(tmp, 'chats', 'Damaged');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'odd.jsonl'),
+    '{"title":"T"}\n{"name":"User","is_user":true,"mes":"hello"}\nnull\n7\n"text"\n[1]\n{"name":"A","mes":42}\n{"name":"A","is_user":false}\n'
+  );
+  const { metadata, messages, badLines } = await loadChat('Damaged', 'odd.jsonl');
+  assert.equal(metadata.title, 'T');
+  assert.deepEqual(messages.map((m) => m.mes), ['hello', '42', '']);
+  assert.equal(badLines, 4);
+});
+
+test('chats: a file is found under the name the list has for it', { skip: process.platform === 'win32' && 'no such name can exist there' }, async () => {
+  const name = 'Is it 2:1?.jsonl';
+  const dir = path.join(tmp, 'chats', 'Named');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, name), '{"title":"T"}\n{"name":"User","is_user":true,"mes":"first"}\n');
+  assert.deepEqual((await listChats('Named')).map((c) => c.file), [name]);
+  const chat = await loadChat('Named', name);
+  await appendMessage('Named', name, { name: 'User', is_user: true, mes: 'second' });
+  assert.deepEqual((await loadChat('Named', name)).messages.map((m) => m.mes), ['first', 'second']);
+  await rewriteChat('Named', name, chat.metadata, chat.messages);
+  assert.deepEqual(fs.readdirSync(dir), [name]); // no second file under a cleaned-up name
+  await deleteChat('Named', name);
+  await appendMessage('Named', name, { name: 'User', is_user: true, mes: 'late' });
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('chats: a conversation put back from the trash in the same session takes writes again', async () => {
+  const chat = createChat('Restored', 'User');
+  const full = path.join(tmp, 'chats', 'Restored', chat.file);
+  const copy = fs.readFileSync(full);
+  await deleteChat('Restored', chat.file);
+  await appendMessage('Restored', chat.file, { name: 'User', is_user: true, mes: 'late' });
+  assert.ok(!fs.existsSync(full)); // still dropped while the file is gone
+  fs.writeFileSync(full, copy);
+  await appendMessage('Restored', chat.file, { name: 'User', is_user: true, mes: 'after' });
+  assert.deepEqual((await loadChat('Restored', chat.file)).messages.map((m) => m.mes), ['after']);
+});
+
+test('chats: an exported conversation comes back with its title, instructions, model and summary', async () => {
+  const chat = createChat('Trip', 'User');
+  const own = {
+    title: 'My title',
+    authorsNote: { text: 'Answer in French', depth: 2 },
+    model: { provider: 'openai', model: 'gpt-4o' },
+    summary: { text: 'S', upToIndex: 1 },
+  };
+  await rewriteChat('Trip', chat.file, { ...chat.metadata, ...own }, [
+    { name: 'User', is_user: true, mes: 'hi' },
+    { name: 'A', is_user: false, mes: 'hello' },
+  ]);
+  const out = path.join(tmp, 'trip.jsonl');
+  await exportChatJSONL('Trip', chat.file, out);
+  const pickOwn = ({ title, authorsNote, model, summary }) => ({ title, authorsNote, model, summary });
+  assert.deepEqual(pickOwn((await loadChat('Trip', importChatJSONL('Trip', out).file)).metadata), own);
+
+  // A line that was left out shifts the messages the summary counts; the rest still holds
+  fs.writeFileSync(out, fs.readFileSync(out, 'utf8').replace('\n', '\nbroken\n'));
+  const partial = (await loadChat('Trip', importChatJSONL('Trip', out).file)).metadata;
+  assert.equal(partial.summary, undefined);
+  assert.equal(partial.title, 'My title');
+
+  // Values of another shape, and a provider that cannot chat, are not taken over
+  const odd = { title: 7, authorsNote: 'x', model: { provider: 'constructor', model: 'm' }, summary: { text: 'S', upToIndex: 99 } };
+  fs.writeFileSync(out, `${JSON.stringify(odd)}\n{"name":"User","is_user":true,"mes":"hi"}\n`);
+  const cleaned = (await loadChat('Trip', importChatJSONL('Trip', out).file)).metadata;
+  for (const key of Object.keys(odd)) assert.ok(!(key in cleaned), key);
+});
+
+test('a write that runs out of room fails, and leaves the file as it was', { skip: process.platform === 'win32' && 'needs a shell with ulimit' }, async () => {
+  // A limit on the size of a file stands in for a full disk: there too the
+  // system takes what still fits, and only the write after that is an error
+  const room = fs.mkdtempSync(path.join(os.tmpdir(), 'etavern-room-'));
+  try {
+    const script = `
+      import fs from 'node:fs';
+      import path from 'node:path';
+      import * as storage from ${JSON.stringify(new URL('../src/main/storage.js', import.meta.url).href)};
+      const dir = process.argv[2];
+      storage.initStorage(dir);
+      const chat = storage.createChat('Full', 'User');
+      const message = (mes) => ({ name: 'User', is_user: true, mes });
+      const outcome = (promise) => promise.then(() => 'written', (err) => err.message);
+      const big = 'x'.repeat(2_000_000);
+      const out = {};
+      await storage.rewriteChat('Full', chat.file, chat.metadata, [message('kept')]);
+      out.rewrite = await outcome(storage.rewriteChat('Full', chat.file, chat.metadata, [message(big)]));
+      out.afterRewrite = (await storage.loadChat('Full', chat.file)).messages.map((m) => m.mes.length);
+      out.append = await outcome(storage.appendMessage('Full', chat.file, message(big)));
+      storage.saveSettings({ ...storage.loadSettings(), userName: 'Kept' });
+      out.settings = await outcome((async () => storage.saveSettings({ ...storage.loadSettings(), userName: big }))());
+      out.userName = storage.loadSettings().userName;
+      out.leftovers = fs.readdirSync(path.join(dir, 'chats', 'Full')).length + fs.readdirSync(path.join(dir, 'user')).length;
+      console.log(JSON.stringify(out));
+      process.exit(0);`;
+    const program = path.join(room, 'writes.mjs');
+    fs.writeFileSync(program, script);
+    const run = spawnSync('sh', ['-c', 'ulimit -f 1024 && exec "$0" "$1" "$2"', process.execPath, program, path.join(room, 'data')], { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const out = JSON.parse(run.stdout);
+    for (const write of ['rewrite', 'append', 'settings']) assert.match(out[write], /EFBIG/, write);
+    assert.deepEqual(out.afterRewrite, [4]);
+    assert.equal(out.userName, 'Kept');
+    assert.equal(out.leftovers, 2); // the conversation and the settings, no temporary files
+  } finally {
+    fs.rmSync(room, { recursive: true, force: true });
+  }
 });

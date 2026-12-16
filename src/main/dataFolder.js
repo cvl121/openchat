@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ASSISTANT_NAME } from '../shared/assistant.js';
+import { sanitizeFilename } from '../shared/filenames.js';
 
 let DATA_DIR = null;
 
@@ -83,6 +84,22 @@ export function safeChild(parent, name) {
   return full;
 }
 
+// Characters that can be in no file name, or would make a name a path
+const NOT_IN_A_NAME = process.platform === 'win32' ? /[/\\:*?"<>|]/ : /\//;
+
+/**
+ * The path of a file in `parent`, given the name the folder's own listing has
+ * for it. Such a name is used as it is: a file that came from elsewhere (an
+ * import, a copy by hand) may be called something sanitizeFilename would
+ * change ("Is it 2:1?.jsonl"), and changing it would name a file that is not
+ * there. Only a name no file can have goes through the sanitizer. Either way
+ * the result is inside `parent`, or this throws.
+ */
+export function listedChild(parent, name) {
+  const raw = String(name ?? '');
+  return safeChild(parent, NOT_IN_A_NAME.test(raw) ? sanitizeFilename(raw) : raw);
+}
+
 /** Move a file to the OS trash (or delete it where there is none). A file that is not there is not an error. */
 export async function removeFile(full) {
   if (!fs.existsSync(full)) return;
@@ -110,7 +127,10 @@ export function writeFileAtomic(filePath, data) {
     // destination is renamed to an empty or truncated file.
     const fd = fs.openSync(tmp, 'w');
     try {
-      fs.writeSync(fd, data);
+      // Not writeSync: on a disk that is filling up it writes what fits and
+      // returns the count without an error, and the rename below would then put
+      // a cut-off file in place of a whole one. This one writes all or throws.
+      fs.writeFileSync(fd, data);
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
