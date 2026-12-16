@@ -30,13 +30,6 @@ OpenChat currently has a single maintainer. Releases aim for roughly every
 one to four weeks on a best-effort basis, and responses to issues can take a
 few days.
 
-## Sibling repository
+## Relation to StoryChat
 
-This app and StoryChat (the role-play app, kept in the private repository `cvl121/storychat`) were one codebase until they were split. These files are kept identical in both repositories so a fix can be carried across with `git cherry-pick -x` or `git format-patch` / `git am -3`:
-
-- `src/main/llm.js`, `src/main/zip.js`, `src/main/updates.js`, `src/main/autoUpdate.js`
-- `src/shared/providers.js`, `i18n.js`, `version.js`, `text.js`, `filenames.js`, `dataurl.js`
-- `src/renderer/js/markdown.js`, `imageFlow.js`, `components.js`, `util.js`, `promptBuilder.js`
-- their tests, `eslint.config.js`, and the workflows under `.github/workflows/`
-
-A change to one of them is carried to the sibling by the maintainer; contributors do not need access to it, but a pull request that touches these files should say so. For the maintainer: to fetch the other repository for a cherry-pick, add it as a remote and fetch with `--no-tags` (its release tags must never be pushed here: a pushed `v*` tag starts a release build). Everything else has diverged and is ported by hand.
+This app and StoryChat (the role-play app, kept in the private repository `cvl121/storychat`) were one codebase until they were split. They are separate apps now: no file is kept identical between them, and a fix made here is ported to the other by hand only where it still applies. For the maintainer: to compare, fetch the other repository with `--no-tags` (its release tags must never be pushed here: a pushed `v*` tag starts a release build).

@@ -26,8 +26,8 @@ export function chatProviderIds() {
 }
 
 // Every conversation is with the built-in assistant. The prompt builder
-// (promptBuilder.js, shared with a sibling app) is written for a "character
-// card", so the assistant is described in that shape, with every card field
+// (promptBuilder.js, from when the app also did role-play) is written for a
+// "character card", so the assistant is described in that shape, with every card field
 // empty: what the assistant is told comes from the system prompt setting.
 export const ASSISTANT_CHARACTER = {
   card: {
