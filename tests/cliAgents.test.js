@@ -240,7 +240,7 @@ test('readCodexCliLine: the documented events', () => {
   assert.deepEqual(readCodexCliLine('{"type":"item.completed","item":{"id":"item_2","type":"reasoning","text":"Looking"}}'), [{ reasoning: 'Looking\n' }]);
   assert.deepEqual(
     readCodexCliLine('{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122,"reasoning_output_tokens":0}}'),
-    [{ usage: { inTokens: 24763, outTokens: 122 } }]
+    [{ usage: { inTokens: 24763, outTokens: 122 } }, { completed: true }]
   );
   assert.deepEqual(readCodexCliLine('{"type":"turn.failed","error":{"message":"usage limit reached"}}'), [{ error: 'usage limit reached' }]);
   assert.deepEqual(readCodexCliLine('{"type":"error","message":"not logged in"}'), [{ error: 'not logged in' }]);
@@ -507,4 +507,44 @@ test('status: the switches, and each program found or not', async () => {
   assert.equal(status.agents['claude-code'].found, true);
   assert.equal(status.agents['claude-code'].path, exe('claude'));
   assert.equal(status.agents['claude-code'].version, '');
+});
+
+test('sendMessage (Codex CLI): an error the program recovered from does not cost the reply; one it did not is reported', async () => {
+  const reconnecting = line({ type: 'error', message: 'Reconnecting... 1/5 (stream disconnected before completion)' });
+  const answer = line({ type: 'item.completed', item: { type: 'agent_message', text: 'The full answer.' } });
+  const ask = () => agents.sendMessage([{ role: 'user', content: 'hi' }], { provider: 'codex-cli', model: '' }, () => {});
+  fakeSpawn((child) => {
+    child.stdout.write(reconnecting + answer + line({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
+  });
+  assert.equal(await ask(), 'The full answer.');
+  // The turn never completed
+  fakeSpawn((child) => {
+    child.stdout.write(answer + reconnecting);
+    return 1;
+  });
+  await assert.rejects(ask(), /Reconnecting/);
+  // It completed with nothing to show for it: the error is the explanation
+  fakeSpawn((child) => {
+    child.stdout.write(reconnecting + line({ type: 'turn.completed' }));
+  });
+  await assert.rejects(ask(), /Reconnecting/);
+});
+
+test('sendMessage: a stopped request is over at once, even when the program does not exit', async () => {
+  const signals = [];
+  const chunks = [];
+  const calls = fakeSpawn(() => 'hang');
+  const controller = new AbortController();
+  const pending = agents.sendMessage([{ role: 'user', content: 'hi' }], { provider: 'claude-code' }, (c) => chunks.push(c), { signal: controller.signal });
+  calls[0].child.kill = (name) => signals.push(name); // deaf to it
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.deepEqual(signals, ['SIGTERM']);
+  // What it still says is nobody's reply
+  calls[0].child.stdout.write(claudeStream('too late'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(chunks, []);
+  // And it is not left running
+  await new Promise((resolve) => setTimeout(resolve, 3100));
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
 });

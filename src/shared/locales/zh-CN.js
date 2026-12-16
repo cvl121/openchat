@@ -105,6 +105,8 @@ export const zhCN = {
   'chat.thinking': '思考中…（约 {tokens} 个 token）',
   'chat.resizeInputTitle': '拖动调整输入框大小 · 双击重置',
   'chat.thinkingExhausted': '模型将全部回复预算用于思考，未能生成回复。请在 设置 → 生成 中提高最大 token 数或降低推理强度。',
+  'chat.replyBlocked': '提供商拦截了此回复（{reason}）。请换一种说法，或切换到其他模型。',
+  'chat.replyEmpty': '模型返回了空回复。',
   'chat.attachmentView': '{name} — 点击查看',
   'chat.saveImage': '保存图像…',
   'chat.saveImageTitle': '保存图像（默认保存到“下载”）',
@@ -181,6 +183,7 @@ export const zhCN = {
   'chat.recalledFrom': '引用自',
   'chat.openRecalled': '在被引用的消息处打开此对话',
   'chat.recalledDocument': '资料库中的文档',
+  'chat.openFailed': '无法打开“{name}”：{msg}',
   'chat.recalledGone': '该对话已不存在。',
 
   // Image flow

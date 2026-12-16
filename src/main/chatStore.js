@@ -16,7 +16,9 @@ import { Worker } from 'node:worker_threads';
 import { sanitizeFilename } from '../shared/filenames.js';
 import { foldText, truncateChars } from '../shared/text.js';
 import { t } from '../shared/i18n.js';
-import { dataDir, safeChild, removeFile, writeFileAtomic } from './dataFolder.js';
+import { chatProviderIds } from '../shared/providers.js';
+import { isCliAgent } from '../shared/cliAgents.js';
+import { dataDir, safeChild, listedChild, removeFile, writeFileAtomic } from './dataFolder.js';
 
 
 /** The folder `chats/<name>/`, the name made safe for a path. */
@@ -40,6 +42,7 @@ function chatTimestamp(d = new Date()) {
 const CHAT_WORKER_SOURCE = `
 const { parentPort } = require('node:worker_threads');
 const fs = require('node:fs');
+const isRecord = (value) => !!value && typeof value === 'object' && !Array.isArray(value);
 parentPort.on('message', ({ id, op, args }) => {
   try {
     let result = null;
@@ -55,14 +58,23 @@ parentPort.on('message', ({ id, op, args }) => {
       if (lines.length) {
         try {
           const head = JSON.parse(lines[0]);
-          if (head && typeof head === 'object' && !Array.isArray(head)) {
+          if (isRecord(head)) {
             if (typeof head.mes === 'string') messages.push(head);
             else metadata = head;
           } else badLines++;
         } catch { badLines++; }
       }
       for (const line of lines.slice(1)) {
-        try { messages.push(JSON.parse(line)); } catch { badLines++; }
+        // Everything after this point takes a message to be an object with a
+        // text. A line that is valid JSON but no object (null, a number) is as
+        // unreadable as a broken one; a message without a text gets an empty one.
+        // memory.js (parseChatLines) counts messages by the same rule.
+        try {
+          const message = JSON.parse(line);
+          if (!isRecord(message)) { badLines++; continue; }
+          if (typeof message.mes !== 'string') message.mes = message.mes == null ? '' : JSON.stringify(message.mes);
+          messages.push(message);
+        } catch { badLines++; }
       }
       result = { metadata, messages, badLines };
     } else if (op === 'summarize') {
@@ -99,7 +111,7 @@ parentPort.on('message', ({ id, op, args }) => {
       if (first) {
         try {
           const head = JSON.parse(buf.toString('utf8', first[0], first[1]));
-          if (head && typeof head === 'object' && !Array.isArray(head)) {
+          if (isRecord(head)) {
             if (typeof head.mes === 'string') headerless = true;
             else metadata = head;
           }
@@ -119,7 +131,8 @@ parentPort.on('message', ({ id, op, args }) => {
         // fsync before rename so a crash can't leave an empty file in place
         const fd = fs.openSync(tmp, 'w');
         try {
-          fs.writeSync(fd, lines.join('\\n') + '\\n');
+          // Not writeSync, which can stop short without an error (see writeFileAtomic)
+          fs.writeFileSync(fd, lines.join('\\n') + '\\n');
           fs.fsyncSync(fd);
         } finally {
           fs.closeSync(fd);
@@ -149,7 +162,7 @@ parentPort.on('message', ({ id, op, args }) => {
           fs.readSync(fd, last, 0, 1, size - 1);
           if (last[0] !== 0x0a) lead = '\\n';
         }
-        fs.writeSync(fd, lead + JSON.stringify(args.message) + '\\n');
+        fs.writeFileSync(fd, lead + JSON.stringify(args.message) + '\\n');
         st = fs.fstatSync(fd);
       } finally {
         fs.closeSync(fd);
@@ -247,6 +260,22 @@ export async function flushChatWrites(timeoutMs = QUIT_FLUSH_MS) {
 // matches (chat filenames carry a random id, so no two chats collide).
 const deletedChats = new Set();
 const tombstoneKey = (full) => full.toLowerCase();
+// The ones whose file is still on its way to the trash
+const deletesUnderWay = new Set();
+
+/**
+ * Whether a write to this conversation has to be dropped. A file that is there
+ * although its delete has finished was put back by the user (out of the
+ * trash): it is a conversation like any other again, and dropping what is
+ * written in it would lose messages without a word.
+ */
+function isDeletedChat(full) {
+  const key = tombstoneKey(full);
+  if (!deletedChats.has(key)) return false;
+  if (deletesUnderWay.has(key) || !fs.existsSync(full)) return true;
+  deletedChats.delete(key);
+  return false;
+}
 
 /** A conversation file, whatever the case of its extension (a file copied from elsewhere may say .JSONL). */
 const isChatFile = (name) => name.toLowerCase().endsWith('.jsonl');
@@ -314,9 +343,9 @@ export function createChat(folder, userName) {
   return { file, metadata, messages: [] };
 }
 
-/** badLines counts message lines that could not be parsed and were left out. */
+/** badLines counts message lines that could not be read as messages and were left out. */
 export async function loadChat(folder, file) {
-  const full = safeChild(chatsDirFor(folder), sanitizeFilename(file));
+  const full = listedChild(chatsDirFor(folder), file);
   const { metadata, messages, badLines } = await chatWorkerCall('load', { path: full });
   return { file, metadata, messages, badLines };
 }
@@ -336,8 +365,8 @@ function updateChatListCache(folder, file, st, apply) {
  * (see deletedChats).
  */
 export async function appendMessage(folder, file, message) {
-  const full = safeChild(chatsDirFor(folder), sanitizeFilename(file));
-  if (deletedChats.has(tombstoneKey(full))) return true; // chat was deleted — nothing to write to
+  const full = listedChild(chatsDirFor(folder), file);
+  if (isDeletedChat(full)) return true; // chat was deleted — nothing to write to
   const st = await chatWorkerCall('append', { path: full, message });
   // Update the list cache in place: the sidebar refreshes after every send,
   // and re-reading a multi-MB file just to bump the count and preview is the
@@ -351,8 +380,8 @@ export async function appendMessage(folder, file, message) {
 
 /** Rewrite the whole chat file (used after edits, swipes, deletions). */
 export async function rewriteChat(folder, file, metadata, messages) {
-  const full = safeChild(chatsDirFor(folder), sanitizeFilename(file));
-  if (deletedChats.has(tombstoneKey(full))) return true; // chat was deleted — a rewrite would resurrect it
+  const full = listedChild(chatsDirFor(folder), file);
+  if (isDeletedChat(full)) return true; // chat was deleted — a rewrite would resurrect it
   const st = await chatWorkerCall('rewrite', { path: full, metadata, messages });
   updateChatListCache(folder, file, st, (entry) => {
     entry.metadata = metadata;
@@ -364,10 +393,11 @@ export async function rewriteChat(folder, file, metadata, messages) {
 
 /** Delete a conversation (to the OS trash where there is one). Later writes to it are dropped. */
 export async function deleteChat(folder, file) {
-  const full = safeChild(chatsDirFor(folder), sanitizeFilename(file));
+  const full = listedChild(chatsDirFor(folder), file);
   // Tombstone first: writes arriving while the queue drains or the file is
   // on its way to the trash are dropped rather than recreating it
   deletedChats.add(tombstoneKey(full));
+  deletesUnderWay.add(tombstoneKey(full));
   try {
     await drainChatQueue(); // a queued rewrite must not resurrect the file
     await removeFile(full);
@@ -375,6 +405,8 @@ export async function deleteChat(folder, file) {
     // Still on disk — it must stay writable
     deletedChats.delete(tombstoneKey(full));
     throw err;
+  } finally {
+    deletesUnderWay.delete(tombstoneKey(full));
   }
   chatListCache.delete(`${folder}/${file}`);
   return true;
@@ -386,7 +418,7 @@ export async function deleteChat(folder, file) {
  * one of the same name was deleted earlier in this session.
  */
 export function chatFileArrived(folder, file) {
-  deletedChats.delete(tombstoneKey(safeChild(chatsDirFor(folder), sanitizeFilename(file))));
+  deletedChats.delete(tombstoneKey(listedChild(chatsDirFor(folder), file)));
   chatListCache.delete(`${folder}/${file}`);
 }
 
@@ -462,8 +494,32 @@ export async function exportChatMarkdown(folder, file, destPath) {
 
 export async function exportChatJSONL(folder, file, destPath) {
   await drainChatQueue(); // the copy must include any write still in flight
-  fs.copyFileSync(safeChild(chatsDirFor(folder), sanitizeFilename(file)), destPath);
+  fs.copyFileSync(listedChild(chatsDirFor(folder), file), destPath);
   return true;
+}
+
+/**
+ * What this app itself keeps in a conversation's header (title, instructions,
+ * model, compression summary), taken from an imported one: an exported
+ * conversation comes back as it was. Anything of another shape is left out.
+ * The summary stands in for messages by their index, so it is only good when
+ * every message of the file was read (`complete`).
+ */
+function ownMetadata(header, messageCount, complete) {
+  const own = {};
+  if (typeof header.title === 'string' && header.title.trim()) own.title = header.title;
+  const note = header.authorsNote;
+  if (typeof note?.text === 'string' && note.text.trim()) {
+    own.authorsNote = { text: note.text, depth: Number.isInteger(note.depth) && note.depth >= 0 ? note.depth : 4 };
+  }
+  const { provider, model } = header.model ?? {};
+  const canChat = isCliAgent(provider) || (typeof provider === 'string' && chatProviderIds().includes(provider));
+  if (canChat && typeof model === 'string') own.model = { provider, model };
+  const { text, upToIndex } = header.summary ?? {};
+  if (complete && typeof text === 'string' && text.trim() && Number.isInteger(upToIndex) && upToIndex > 0 && upToIndex <= messageCount) {
+    own.summary = { text, upToIndex };
+  }
+  return own;
 }
 
 /**
@@ -526,6 +582,7 @@ export function importChatJSONL(folder, sourcePath) {
     character_name: folder,
     create_date: header.create_date ?? new Date().toISOString(),
     chat_metadata: header.chat_metadata ?? {},
+    ...ownMetadata(header, messages.length, badLines === 0),
   };
   const lines = [JSON.stringify(metadata), ...messages.map((m) => JSON.stringify(m))];
   const full = path.join(dir, file);

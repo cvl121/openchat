@@ -43,18 +43,29 @@ export async function refreshConversations() {
   hooks.renderSidebar();
 }
 
-/** At startup: show the chat view on the newest conversation, or on a new one when there is none. */
+/**
+ * At startup: show the chat view on the newest conversation, or on a new one
+ * when there is none. A conversation that cannot be read or drawn is reported
+ * and passed over for the next: it would otherwise keep the app from starting,
+ * every time, for as long as it is the newest.
+ */
 export async function openLatestConversation() {
   const token = nextSelection();
   state.view = 'chat';
   await refreshConversations();
   if (!isLatestSelection(token)) return; // the user already opened something
-  const [latest] = state.conversations;
-  if (latest) {
-    await openConversation(latest.file, token);
-  } else {
-    await newChat({ token });
+  for (const { file, metadata } of state.conversations) {
+    try {
+      await openConversation(file, token);
+      return;
+    } catch (err) {
+      devLog('ERR', `could not open chat ${file}: ${err.message}`);
+      toast(t('chat.openFailed', { name: metadata?.title || file, msg: err.message }), 'error');
+      if (!isLatestSelection(token)) return;
+      state.currentChat = null; // it may have been loaded and only failed to draw
+    }
   }
+  await newChat({ token });
 }
 
 /**

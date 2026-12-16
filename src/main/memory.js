@@ -15,7 +15,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { dataDir, assistantChatsDir, documentsDir, safeChild, removeFile } from './dataFolder.js';
+import { dataDir, assistantChatsDir, documentsDir, safeChild, listedChild, removeFile } from './dataFolder.js';
 import { sanitizeFilename } from '../shared/filenames.js';
 import { truncateChars } from '../shared/text.js';
 import { t } from '../shared/i18n.js';
@@ -158,7 +158,8 @@ export function chunkText(text, max = CHUNK_CHARS) {
 
 /**
  * Read a conversation file the way storage.js does (a header line, then one
- * message per line; an unreadable line is skipped and takes no index), and
+ * message per line; a line that is no message object is skipped and takes no
+ * index), and
  * keep what is worth indexing. `seq` is the message's index in the chat.
  */
 export function parseChatLines(lines, { startSeq = 0, hasHeader = true } = {}) {
@@ -166,7 +167,8 @@ export function parseChatLines(lines, { startSeq = 0, hasHeader = true } = {}) {
   let seq = startSeq;
   const messages = [];
   const take = (m) => {
-    if (m && typeof m === 'object' && typeof m.mes === 'string' && m.mes.trim() && !m.is_system) {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
+    if (typeof m.mes === 'string' && m.mes.trim() && !m.is_system) {
       messages.push({ seq, role: m.is_user ? 'user' : 'assistant', date: typeof m.send_date === 'string' ? m.send_date : '', text: m.mes });
     }
     seq++;
@@ -368,7 +370,7 @@ function forget(kind, ref) {
 
 /** Drop a deleted conversation from the index at once: it must not be recalled again. */
 export function forgetChat(file) {
-  forget('chat', sanitizeFilename(file));
+  forget('chat', String(file));
 }
 
 // ---------------------------------------------------------------------------
@@ -395,6 +397,17 @@ function readRange(full, from, to) {
 }
 
 /**
+ * The end of the indexed part of a conversation that has only grown since: the
+ * part that was indexed (`known`) is still there byte for byte. Null when it is
+ * not, or when the file has not grown.
+ */
+function indexedEnd(full, known, stat) {
+  if (!(known.size > 0 && stat.size > known.size)) return null;
+  const end = readRange(full, known.size - Math.min(TAIL_BYTES, known.size), known.size);
+  return end.toString('hex') === known.tail && end[end.length - 1] === 0x0a ? end : null;
+}
+
+/**
  * Bring one conversation's passages up to date. A conversation mostly grows
  * by appended lines: when the part already indexed is still there byte for
  * byte, only the new lines are read. Anything else (an edit, a delete, a
@@ -406,10 +419,9 @@ async function indexChat(file, stat) {
   const known = sourceRow(d, 'chat', file);
   if (known && known.size === stat.size && known.mtime === stat.mtimeMs) return false;
 
-  if (known && known.size > 0 && stat.size > known.size) {
-    const tailLength = Math.min(TAIL_BYTES, known.size);
-    const before = readRange(full, known.size - tailLength, known.size);
-    if (before.toString('hex') === known.tail && before[before.length - 1] === 0x0a) {
+  if (known) {
+    const before = indexedEnd(full, known, stat);
+    if (before) {
       const added = readRange(full, known.size, stat.size);
       // A line still being written has no newline yet: leave it for next time
       const end = added.lastIndexOf(0x0a) + 1;
@@ -527,7 +539,10 @@ async function runSync() {
   }
   for (const { file, stat } of present.doc) {
     try {
-      if (indexDocument(file, stat)) changed++;
+      if (indexDocument(file, stat)) {
+        changed++;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
     } catch (err) {
       console.warn(`[memory] could not index ${file}: ${err?.message ?? err}`);
     }
@@ -563,7 +578,7 @@ export function syncIndex() {
 
 let syncTimer = null;
 
-/** Sync shortly, off the path of whatever asked (a search, a finished reply). */
+/** Sync shortly, off the path of whatever asked (the start of the app, an import). */
 export function scheduleSync(delayMs = 1500) {
   clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
@@ -642,15 +657,54 @@ export function addDocument(sourcePath) {
 }
 
 export async function removeDocument(file) {
-  const name = sanitizeFilename(file);
-  const full = safeChild(documentsDir(), name);
+  const full = listedChild(documentsDir(), file);
   if (fs.existsSync(full)) await removeFile(full);
-  forget('doc', name);
+  forget('doc', path.basename(full));
   return true;
 }
 
 // ---------------------------------------------------------------------------
 // Search
+
+/**
+ * Whether the passages of a source can be used: true when its file is as it was
+ * indexed (or has only grown), false when it has changed since (what was
+ * indexed may be text the user has edited or deleted), null when it is gone.
+ */
+function sourceIsCurrent(row) {
+  const full = path.join(row.kind === 'chat' ? assistantChatsDir() : documentsDir(), row.ref);
+  try {
+    const stat = fs.statSync(full);
+    if (row.size === stat.size && row.mtime === stat.mtimeMs) return true;
+    return row.kind === 'chat' && !!indexedEnd(full, row, stat);
+  } catch {
+    return null;
+  }
+}
+
+/** How long a send waits for the index to catch up, at most. Only a first run over a long history needs more. */
+const CATCH_UP_MS = 1500;
+
+/**
+ * search() on an index that has caught up with the files: a reply that has just
+ * landed is found, and a message that was just deleted is not. When catching up
+ * takes longer than `waitMs` it goes on in the background and the search runs on
+ * what there is; search() itself leaves out whatever has changed since.
+ */
+export async function recall(options, { waitMs = CATCH_UP_MS } = {}) {
+  let timer;
+  const bound = new Promise((resolve) => {
+    timer = setTimeout(resolve, waitMs);
+  });
+  try {
+    await Promise.race([syncIndex(), bound]);
+  } catch (err) {
+    console.warn(`[memory] sync failed: ${err?.message ?? err}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  return search(options);
+}
 
 /**
  * Passages that bear on `query`, best first:
@@ -673,16 +727,27 @@ export function search({ query, conversations = true, documents = true, exclude 
   if (!kinds.length || !terms.length) return [];
   if (!db && !fs.existsSync(dbPath())) return [];
   const d = database();
-  const excluded = exclude?.file ? sanitizeFilename(exclude.file) : '';
+  const excluded = exclude?.file ? String(exclude.file) : '';
+  const excludedFrom = exclude?.fromSeq ?? 0;
 
-  const total = d.prepare('SELECT COUNT(*) n FROM chunks').get().n;
+  // What the prompt already carries is left out of the counts too. The question
+  // itself is among it: counted, it would make every one of its words look like
+  // one the index knows, and a rare one at that.
+  const carried = excluded ? sourceRow(d, 'chat', excluded)?.id : undefined;
+  const isCarried = 'SELECT id FROM chunks WHERE source_id = ? AND seq >= ?';
+  const total =
+    d.prepare('SELECT COUNT(*) n FROM chunks').get().n -
+    (carried === undefined ? 0 : d.prepare(`SELECT COUNT(*) n FROM (${isCarried})`).get(carried, excludedFrom).n);
   if (!total) return [];
   // Every term goes through the index's own tokenizer (as a quoted MATCH
   // string), so what counts as "the same word" is decided in one place.
   const quoted = (term) => `"${term.replaceAll('"', '""')}"`;
-  const passagesWith = d.prepare('SELECT COUNT(*) n FROM fts WHERE fts MATCH ?');
+  const allWith = d.prepare('SELECT COUNT(*) n FROM fts WHERE fts MATCH ?');
+  const carriedWith = d.prepare(`SELECT COUNT(*) n FROM fts WHERE fts MATCH ? AND rowid IN (${isCarried})`);
+  const passagesWith = (term) =>
+    allWith.get(quoted(term)).n - (carried === undefined ? 0 : carriedWith.get(quoted(term), carried, excludedFrom).n);
   const rarity = (df) => Math.log(1 + (total - df + 0.5) / (df + 0.5));
-  const found = new Map(terms.map((term) => [term, passagesWith.get(quoted(term)).n]));
+  const found = new Map(terms.map((term) => [term, passagesWith(term)]));
   const present = terms.filter((term) => found.get(term) > 0);
   if (!present.length) return [];
   // A word the index has never seen cannot be matched, but it is still part
@@ -706,7 +771,7 @@ export function search({ query, conversations = true, documents = true, exclude 
 
   const rows = d
     .prepare(
-      `SELECT c.id, c.source_id, c.seq, c.part, c.role, c.date, c.body, c.raw, c.lead, s.kind, s.ref, s.title
+      `SELECT c.id, c.source_id, c.seq, c.part, c.role, c.date, c.body, c.raw, c.lead, s.kind, s.ref, s.title, s.size, s.mtime, s.tail
          FROM fts
          JOIN chunks c ON c.id = fts.rowid
          JOIN sources s ON s.id = c.source_id
@@ -716,7 +781,7 @@ export function search({ query, conversations = true, documents = true, exclude 
         ORDER BY bm25(fts)
         LIMIT ?`
     )
-    .all(terms.map(quoted).join(' OR '), ...kinds, excluded, exclude?.fromSeq ?? 0, CANDIDATES);
+    .all(terms.map(quoted).join(' OR '), ...kinds, excluded, excludedFrom, CANDIDATES);
   if (!rows.length) return [];
 
   // How much of the question each candidate covers
@@ -732,18 +797,20 @@ export function search({ query, conversations = true, documents = true, exclude 
 
   const replyTo = d.prepare("SELECT body, raw, lead FROM chunks WHERE source_id = ? AND seq = ? AND part = 0 AND role = 'assistant'");
   const perSource = new Map();
+  const current = new Map(); // source id -> sourceIsCurrent
   const results = [];
   const taken = new Map(); // "source:seq" -> its entry in results
   for (const row of rows) {
     if (results.length >= limit) break;
     if (covered.get(row.id) < enough && marks.get(row.id) < 2) continue;
     if ((perSource.get(row.source_id) ?? 0) >= PER_SOURCE) continue;
-    // The file may have gone since the last sync (deleted outside the app)
-    const dir = row.kind === 'chat' ? assistantChatsDir() : documentsDir();
-    if (!fs.existsSync(path.join(dir, row.ref))) {
-      forget(row.kind, row.ref);
-      continue;
+    // The file may have changed since the last sync, or gone (deleted outside the app)
+    if (!current.has(row.source_id)) {
+      const isCurrent = sourceIsCurrent(row);
+      current.set(row.source_id, isCurrent);
+      if (isCurrent === null) forget(row.kind, row.ref);
     }
+    if (!current.get(row.source_id)) continue;
     const { question, text } = passageText(row);
     let context = null;
     if (row.kind === 'chat' && row.role === 'assistant') {
@@ -757,7 +824,7 @@ export function search({ query, conversations = true, documents = true, exclude 
     } else if (row.kind === 'chat') {
       if (taken.get(`${row.source_id}:${row.seq + 1}`)?.role === 'assistant') continue;
       const answer = replyTo.get(row.source_id, row.seq + 1);
-      const inPrompt = excluded === row.ref && row.seq + 1 >= (exclude.fromSeq ?? 0);
+      const inPrompt = excluded === row.ref && row.seq + 1 >= excludedFrom;
       if (answer && !inPrompt) context = { role: 'assistant', text: truncateChars(passageText(answer).text, CONTEXT_CHARS) };
     }
     const entry = { kind: row.kind, ref: row.ref, title: row.title, seq: row.seq, role: row.role, date: row.date, text, context };

@@ -52,6 +52,11 @@ export function stashDraft(key, input) {
 // Stop reasons that mean "truncated by the max-tokens limit" per provider
 export const LENGTH_REASONS = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
 
+// Stop reasons that mean "the provider would not answer this" per provider
+export const BLOCKED_REASONS = new Set([
+  'refusal', 'content_filter', 'SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII', 'IMAGE_SAFETY',
+]);
+
 export const newMessages = new WeakSet(); // messages not yet on disk → append instead of rewrite
 
 // Per-conversation notices (error banner, finish reason, trimmed count, image

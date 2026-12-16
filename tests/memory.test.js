@@ -17,6 +17,7 @@ import {
   rebuildIndex,
   status,
   search,
+  recall,
   forgetChat,
   addDocument,
   listDocuments,
@@ -106,9 +107,9 @@ test('parseChatLines: message indexes match the way the chat is loaded', () => {
   ];
   const parsed = parseChatLines(lines);
   assert.equal(parsed.title, 'Planning');
-  // The broken line takes no index; the system note and the null line do
-  assert.deepEqual(parsed.messages.map((m) => [m.seq, m.role, m.text]), [[0, 'user', 'first'], [3, 'assistant', 'second']]);
-  assert.equal(parsed.nextSeq, 4);
+  // The broken line and the null line take no index; the system note does
+  assert.deepEqual(parsed.messages.map((m) => [m.seq, m.role, m.text]), [[0, 'user', 'first'], [2, 'assistant', 'second']]);
+  assert.equal(parsed.nextSeq, 3);
   // A file with no header starts with a message
   const headerless = parseChatLines([JSON.stringify(user('a')), JSON.stringify(reply('b'))]);
   assert.deepEqual(headerless.messages.map((m) => m.seq), [0, 1]);
@@ -320,4 +321,49 @@ test('search: in a large index a word found everywhere does not make a passage r
   // Two words few passages hold are enough, even in a long question
   const specific = search({ query: 'Before the sprint review, remind me which caterer we booked for the offsite and what the menu was?' });
   assert.ok(specific.some((h) => h.text.includes('Saffron Table')), JSON.stringify(specific.map((h) => h.text)));
+});
+
+test('recall: a reply that has just landed is found without a sync in between', async () => {
+  const file = await conversation([user('Where does the marmalade quokka live?'), reply('The marmalade quokka lives on Rottnest.')]);
+  assert.ok((await recall({ query: 'marmalade quokka home' })).some((h) => h.ref === file));
+});
+
+test('recall: a message that was just edited or deleted is not found, caught up or not', async () => {
+  const file = await conversation([user('What is the vault codename?'), reply('The vault codename is Zanzibar heliotrope.')]);
+  const query = 'vault codename Zanzibar heliotrope';
+  assert.ok((await recall({ query })).some((h) => h.text.includes('Zanzibar')));
+  const { metadata } = await loadChat(ASSISTANT_NAME, file);
+  await rewriteChat(ASSISTANT_NAME, file, metadata, [user('never mind')]);
+  // The index still holds the old text: search leaves the conversation out by itself
+  assert.deepEqual(search({ query }).filter((h) => h.ref === file), []);
+  assert.deepEqual((await recall({ query })).filter((h) => h.ref === file), []);
+  // One that has only grown can still be used as it was indexed
+  const grown = await conversation([user('The pergola paint is ultramarine.'), reply('Ultramarine pergola paint, noted.')]);
+  await syncIndex();
+  await appendMessage(ASSISTANT_NAME, grown, user('And the fence?'));
+  assert.ok(search({ query: 'pergola paint ultramarine' }).some((h) => h.ref === grown));
+});
+
+test('recall: the question being in the index already does not raise the bar for what answers it', async () => {
+  const earlier = await conversation([user('Which archive format?'), reply('Cobaltzip is the archive format.')]);
+  const asked = await conversation([user('What did we conclude on Cobaltzip?')]);
+  const query = 'What did we conclude on Cobaltzip?';
+  const exclude = { file: asked, fromSeq: 0 };
+  await syncIndex();
+  const hits = await recall({ query, exclude });
+  assert.ok(hits.some((h) => h.ref === earlier), JSON.stringify(hits));
+  assert.ok(!hits.some((h) => h.ref === asked));
+});
+
+test('documents and conversations with a name the sanitizer would change can be removed', { skip: process.platform === 'win32' && 'no such name can exist there' }, async () => {
+  fs.mkdirSync(path.join(tmp, 'documents'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'documents', 'what: now?.md'), 'The turbine inspection is on a Thursday.');
+  fs.writeFileSync(chatPath('odd: name?.jsonl'), `{}\n${JSON.stringify(user('The gazebo lantern needs paraffin.'))}\n`);
+  assert.ok((await recall({ query: 'turbine inspection Thursday' })).some((h) => h.ref === 'what: now?.md'));
+  await removeDocument('what: now?.md');
+  assert.deepEqual(listDocuments(), []);
+  const before = status().conversations;
+  await deleteChat(ASSISTANT_NAME, 'odd: name?.jsonl');
+  forgetChat('odd: name?.jsonl');
+  assert.equal(status().conversations, before - 1);
 });
