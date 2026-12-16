@@ -1,7 +1,7 @@
 // The model switcher on the toolbar's model chip: recently used models, and
 // the current provider's list.
 
-import { PROVIDERS, apiConfig, fetchModels, rememberModelContext, rememberModelPricing, scheduleSettingsSave, state } from '../../../state.js';
+import { PROVIDERS, apiConfig, chatProviderIds, fetchModels, rememberModelContext, rememberModelPricing, scheduleSettingsSave, state } from '../../../state.js';
 import { activateOnEnter, hooks } from '../session.js';
 import { clear, el, formatModelPricing, modal, toast } from '../../../util.js';
 import { persistChatMetadata } from '../store.js';
@@ -12,6 +12,8 @@ export function openModelSwitcher() {
   const s = state.settings;
   const content = el('div', {}, el('h2', {}, t('chat.model')));
   const results = el('div', { class: 'search-results' });
+  // An agent with no model named runs the one it is set to
+  const modelName = (model) => model || t('settings.agentDefaultModel');
   const pick = (provider, model) => {
     s.activeAPI = provider;
     s.models = s.models ?? {};
@@ -30,19 +32,21 @@ export function openModelSwitcher() {
     scheduleSettingsSave();
     overlay.close();
     if (state.view === 'chat') hooks.renderChat();
-    toast(t('chat.switchedTo', { model }), 'ok');
+    toast(t('chat.switchedTo', { model: modelName(model) }), 'ok');
   };
   const row = (provider, model, sub) =>
     el(
       'div',
       { class: 'list-row', role: 'option', tabindex: 0, onclick: () => pick(provider, model), onkeydown: activateOnEnter(() => pick(provider, model)) },
       el('div', { class: 'list-main' },
-        el('div', { class: 'list-title' }, model),
+        el('div', { class: 'list-title' }, modelName(model)),
         el('div', { class: 'list-sub' }, sub ?? PROVIDERS[provider].label))
     );
 
+  // Only what can answer now: an agent used earlier is no choice while the agents are off
+  const usable = chatProviderIds();
   const recents = (s.recentModels ?? []).filter(
-    (r) => PROVIDERS[r.provider] && !(r.provider === s.activeAPI && r.model === apiConfig().model)
+    (r) => usable.includes(r.provider) && !(r.provider === s.activeAPI && r.model === apiConfig().model)
   );
   const filter = el('input', { type: 'text', placeholder: t('chat.searchModels') });
   let available = [];

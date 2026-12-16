@@ -33,6 +33,8 @@ export function setSearchDirs(dirs) {
 const QUIET_TIMEOUT_MS = 180_000;
 const VERSION_TIMEOUT_MS = 8000;
 const STDERR_KEEP = 4000;
+/** A program told to stop that is still running after this long is ended the hard way. */
+const KILL_GRACE_MS = 3000;
 
 /**
  * Where a program may be: PATH, then the places these programs install to. An
@@ -177,7 +179,8 @@ function abortError() {
 /**
  * Ask a command-line agent for a reply. Same contract as llm.sendMessage:
  * text arrives through onChunk as it is produced and the whole reply is the
- * resolved value; opts.signal stops the program.
+ * resolved value; opts.signal stops the program. A stopped request is over at
+ * once, whenever the program itself gets round to exiting.
  */
 export async function sendMessage(messages, config, onChunk, { signal, onReasoning, onFinishReason, onUsage } = {}) {
   const id = config?.provider;
@@ -211,9 +214,9 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
     let buffered = '';
     let stderr = '';
     let reported = null; // an error the program reported in its stream
-    let stopped = false;
     let settled = false;
     let quiet = null;
+    let forced = null;
 
     const finish = (fn, value) => {
       if (settled) return;
@@ -223,12 +226,17 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
       fn(value);
     };
     const kill = () => {
-      try {
-        child.kill();
-      } catch {}
+      const end = (name) => {
+        try {
+          child.kill(name);
+        } catch {}
+      };
+      end('SIGTERM');
+      forced = setTimeout(() => end('SIGKILL'), KILL_GRACE_MS);
+      forced.unref?.();
     };
     const onAbort = () => {
-      stopped = true;
+      finish(reject, abortError());
       kill();
     };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -237,7 +245,7 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
       if (onChunk) return;
       clearTimeout(quiet);
       quiet = setTimeout(() => {
-        reported = t('errors.agentTimeout');
+        finish(reject, failure(id, t('errors.agentTimeout')));
         kill();
       }, QUIET_TIMEOUT_MS);
     };
@@ -245,6 +253,7 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
 
     const take = (line) => {
       for (const event of readLine(line)) {
+        if (settled) return; // stopped: what still arrives belongs to nobody
         if (event.text) {
           // A program that delivers whole messages may send several: keep them apart
           const piece = event.whole && full ? `\n\n${event.text}` : event.text;
@@ -258,6 +267,9 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
           onFinishReason?.(event.finishReason);
         } else if (event.error) {
           reported = event.error;
+        } else if (event.completed) {
+          // The turn ended well: an error on the way was one it recovered from
+          if (full) reported = null;
         } else if (typeof event.final === 'string' && event.final && !full) {
           // Nothing was streamed (a program version without partial messages)
           full = event.final;
@@ -268,6 +280,7 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
+      if (settled) return;
       touch();
       buffered += chunk;
       let at;
@@ -280,10 +293,11 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
     child.stderr.on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-STDERR_KEEP);
     });
-    child.on('error', (err) => finish(reject, stopped ? abortError() : failure(id, err.message)));
+    child.on('error', (err) => finish(reject, failure(id, err.message)));
+    child.on('exit', () => clearTimeout(forced));
     child.on('close', (code) => {
+      clearTimeout(forced);
       if (buffered.trim()) take(buffered);
-      if (stopped) return finish(reject, abortError());
       if (reported) return finish(reject, failure(id, reported));
       if (!full) return finish(reject, failure(id, stderr || (code ? `exit code ${code}` : '')));
       finish(resolve, full);

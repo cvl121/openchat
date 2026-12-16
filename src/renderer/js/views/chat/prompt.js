@@ -119,8 +119,8 @@ export async function resolveContextSize(config) {
       const models = await window.tavern.llm.models(config);
       const found = models.find((m) => m.id === config.model);
       if (found || known === undefined) {
-        known = found?.context ?? 0;
-        rememberModelContext(config.provider, config.model, known);
+        rememberModelContext(config.provider, config.model, found?.context ?? 0);
+        known = knownModelContext(config.provider, config.model) ?? 0;
       }
       contextChecked.add(key);
       if (found?.pricing) rememberModelPricing(config.provider, config.model, found.pricing);

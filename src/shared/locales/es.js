@@ -105,6 +105,8 @@ export const es = {
   'chat.thinking': 'Pensando… (~{tokens} tokens)',
   'chat.resizeInputTitle': 'Arrastra para cambiar el tamaño del campo · doble clic para restablecer',
   'chat.thinkingExhausted': 'El modelo gastó todo su presupuesto de respuesta pensando y no produjo ninguna respuesta. Sube Tokens Máximos o baja el Esfuerzo de razonamiento en Ajustes → Generación.',
+  'chat.replyBlocked': 'El proveedor bloqueó esta respuesta ({reason}). Reformula tu mensaje o cambia de modelo.',
+  'chat.replyEmpty': 'El modelo devolvió una respuesta vacía.',
   'chat.attachmentView': '{name} — haz clic para ver',
   'chat.saveImage': 'Guardar imagen…',
   'chat.saveImageTitle': 'Guardar imagen (por defecto en Descargas)',
@@ -181,6 +183,7 @@ export const es = {
   'chat.recalledFrom': 'Recuperado de',
   'chat.openRecalled': 'Abrir esta conversación en el mensaje recuperado',
   'chat.recalledDocument': 'Un documento de tu biblioteca',
+  'chat.openFailed': 'No se pudo abrir «{name}»: {msg}',
   'chat.recalledGone': 'Esa conversación ya no existe.',
 
   // Image flow

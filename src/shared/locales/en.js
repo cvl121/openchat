@@ -105,6 +105,8 @@ export const en = {
   'chat.thinking': 'Thinking… (~{tokens} tokens)',
   'chat.resizeInputTitle': 'Drag to resize the input · double-click to reset',
   'chat.thinkingExhausted': 'The model spent its entire response budget thinking and produced no reply. Raise Max Tokens or lower Reasoning Effort in Settings → Generation.',
+  'chat.replyBlocked': 'The provider blocked this reply ({reason}). Rephrase your message or switch to another model.',
+  'chat.replyEmpty': 'The model returned an empty reply.',
   'chat.attachmentView': '{name} — click to view',
   'chat.saveImage': 'Save Image…',
   'chat.saveImageTitle': 'Save image (defaults to Downloads)',
@@ -181,6 +183,7 @@ export const en = {
   'chat.recalledFrom': 'Recalled from',
   'chat.openRecalled': 'Open this conversation at the recalled message',
   'chat.recalledDocument': 'A document in your library',
+  'chat.openFailed': 'Could not open “{name}”: {msg}',
   'chat.recalledGone': 'That conversation no longer exists.',
 
   // Image flow

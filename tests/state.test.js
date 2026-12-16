@@ -7,9 +7,13 @@ import {
   userName,
   chatSystemPrompt,
   imageGenAvailable,
+  knownModelContext,
+  rememberModelContext,
+  apiConfig,
   ASSISTANT_CHARACTER,
   DEFAULT_CHAT_SYSTEM_PROMPT,
 } from '../src/renderer/js/state.js';
+import { resolveContextSize } from '../src/renderer/js/views/chat/prompt.js';
 
 function reset(settings = {}) {
   state.settings = { userName: 'Fallback', ...settings };
@@ -87,4 +91,35 @@ test('the assistant: one built-in character, named after its chat folder', () =>
   assert.equal(chatSystemPrompt(), DEFAULT_CHAT_SYSTEM_PROMPT);
   reset({ chatSystemPrompt: 'Be brief.' });
   assert.equal(chatSystemPrompt(), 'Be brief.');
+});
+
+test('a model list without sizes never replaces a context size that is known', async () => {
+  const save = { settings: { save: async () => {} }, llm: { models: async () => [{ id: 'sonnet' }] } };
+  globalThis.window = { tavern: save };
+  try {
+    reset({
+      activeAPI: 'claude-code',
+      cliAgents: { enabled: true, dataAccess: false },
+      apiKeys: {},
+      models: { 'claude-code': 'sonnet' },
+      showCostEstimates: true, // makes the first send ask for the list
+      generationParams: { context_size: 16384, context_size_auto: true },
+    });
+    assert.equal(await resolveContextSize(apiConfig()), 200000);
+    assert.equal(await resolveContextSize(apiConfig()), 200000);
+    // A zero saved by a version that did replace it does not count either
+    state.settings.modelContextCache = { 'claude-code|sonnet': 0 };
+    assert.equal(knownModelContext('claude-code', 'sonnet'), 200000);
+
+    rememberModelContext('openai', 'gpt-x', 128000);
+    rememberModelContext('openai', 'gpt-x', 0); // the offline fallback list
+    assert.equal(knownModelContext('openai', 'gpt-x'), 128000);
+    // With nothing known, "reports none" is still remembered, and never looked up is still undefined
+    rememberModelContext('openai', 'gpt-y', 0);
+    assert.equal(knownModelContext('openai', 'gpt-y'), 0);
+    assert.equal(knownModelContext('openai', 'gpt-z'), undefined);
+  } finally {
+    await new Promise((resolve) => setTimeout(resolve, 600)); // the debounced settings save
+    delete globalThis.window;
+  }
 });

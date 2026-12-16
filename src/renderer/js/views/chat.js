@@ -46,6 +46,7 @@ import {
   nextSelection,
   isLatestSelection,
   LENGTH_REASONS,
+  BLOCKED_REASONS,
   MOD,
   newMessages,
   chatDrafts,
@@ -356,7 +357,17 @@ export function initChat(callbacks) {
     } else if (action === 'hint') {
       setNotice(run.file, { error: imageHintMessage() });
     }
-    await finishGeneration(run);
+    // Nothing came back and the token limit is not why (that has its own
+    // notice above): say so, and take it for a failed attempt. A blank reply
+    // is not kept, and one that was being replaced is put back.
+    const empty = !!msg && !msg.mes.trim() && !producedImages && !LENGTH_REASONS.has(finishReason);
+    if (empty) {
+      setNotice(run.file, {
+        finishReason: null,
+        error: BLOCKED_REASONS.has(finishReason) ? t('chat.replyBlocked', { reason: finishReason }) : t('chat.replyEmpty'),
+      });
+    }
+    await finishGeneration(run, { failed: empty });
   });
   window.tavern.on('llm:error', async ({ requestId, error, aborted }) => {
     const run = runOf(requestId);

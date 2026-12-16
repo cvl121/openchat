@@ -356,14 +356,10 @@ function registerSignIn({ fetchImpl }) {
 // ------------------------------------------------------------------ recall
 
 // The local index over conversations and the document library (memory.js).
-// The index trails the files by design; a search asks for a catch-up
-// afterwards, off the path of the send that is waiting on it.
+// The index trails the files by design; a search brings it up to date first
+// (memory.recall), so that it never works on a message the user has deleted.
 function registerMemory() {
-  ipcMain.handle('memory:search', wrap((options) => {
-    const results = memory.search(options);
-    memory.scheduleSync();
-    return results;
-  }));
+  ipcMain.handle('memory:search', wrap((options) => memory.recall(options)));
   ipcMain.handle('memory:status', wrap(() => memory.status()));
   ipcMain.handle('memory:sync', wrap(async () => {
     await memory.syncIndex();

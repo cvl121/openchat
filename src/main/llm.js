@@ -822,7 +822,8 @@ function extractFinishReason(provider, json) {
     case 'claude':
       return json.delta?.stop_reason ?? json.stop_reason ?? null;
     case 'gemini':
-      return json.candidates?.[0]?.finishReason ?? null;
+      // A blocked prompt gets no candidate at all, only the reason
+      return json.candidates?.[0]?.finishReason ?? json.promptFeedback?.blockReason ?? null;
     default:
       return json.choices?.[0]?.finish_reason ?? null;
   }
