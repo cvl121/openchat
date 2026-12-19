@@ -4,3 +4,7 @@ dist/
 npm-debug.log*
 # Local agent/editor config — may contain machine-local paths or credentials
 .claude/
+
+# Rust build output
+src-tauri/target*/
+src-tauri/gen/

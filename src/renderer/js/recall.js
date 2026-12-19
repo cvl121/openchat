@@ -1,6 +1,6 @@
 // Recall, renderer side: what to look up for a conversation's newest
 // question, and how a passage that was found reads in the prompt. The search
-// itself runs in the main process (src/main/memory.js). No DOM in here.
+// itself runs on the Rust side (src-tauri/crates/memory). No DOM in here.
 
 /** Below this many characters a question is searched together with the one before it. */
 export const SHORT_QUESTION = 60;

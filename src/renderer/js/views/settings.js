@@ -187,7 +187,7 @@ function apiKeyRow(s, providerId, onInput) {
 /**
  * Shown under the key field when the stored key blob could not be decrypted
  * (data folder copied from another machine, keychain access denied). The
- * main process then refuses to overwrite the blob, so every key typed is
+ * Rust side then refuses to overwrite the blob, so every key typed is
  * lost at quit — say so, and offer the way out: discard the blob.
  */
 function undecryptableKeysNotice() {
@@ -250,7 +250,7 @@ function connectionTestRow() {
   return el('div', { class: 'form-row', style: { marginTop: '18px' } }, testBtn, testResult);
 }
 
-/** Where a command-line agent was found, or how to get it. Filled in once the main process has looked. */
+/** Where a command-line agent was found, or how to get it. Filled in once the Rust side has looked. */
 function agentStatusLine(id) {
   const agent = PROVIDERS[id];
   const line = el('div', { class: 'hint' }, t('settings.agentLooking'));
@@ -1431,7 +1431,7 @@ function agentSwitches() {
     } catch (err) {
       toast(err.message, 'error');
     }
-    // With the agents off, the provider cannot stay on one (the main process has already saved that)
+    // With the agents off, the provider cannot stay on one (the Rust side has already saved that)
     if (!s.cliAgents.enabled && isCliAgent(s.activeAPI)) s.activeAPI = chatProviderIds()[0];
     renderSettings();
   };

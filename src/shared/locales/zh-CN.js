@@ -467,7 +467,7 @@ export const zhCN = {
   'whatsnew.version': '版本 {version}',
   'whatsnew.close': '知道了',
 
-  // --- Menu (main process) ------------------------------------------------
+  // --- Menu (Rust side) ------------------------------------------------
   'menu.settings': '设置…',
   'menu.file': '文件',
   'menu.newChat': '新建聊天',
@@ -476,12 +476,9 @@ export const zhCN = {
   'menu.history': '聊天历史',
   'menu.regenerate': '重新生成上一条回复',
   'menu.view': '视图',
-  'menu.noGuesses': '没有拼写建议',
-  'menu.addToDictionary': '添加到词典',
   'menu.copyLink': '复制链接',
-  'menu.lookUp': '查询“{text}”',
 
-  // --- Errors (main process, user-facing) ---------------------------------
+  // --- Errors (Rust side, user-facing) ---------------------------------
   'errors.connectionStalled': '连接停滞 — 已有 2 分钟未收到数据',
   'errors.requestTimedOut': '请求超时 — {minutes} 分钟内未收到响应',
   'errors.keyRejected': '{label} 拒绝了该 API 密钥（HTTP {status}）— 请在设置 → API 中检查',
@@ -498,8 +495,7 @@ export const zhCN = {
   'errors.presetNotFound': '未找到预设：{name}',
   'errors.updateCheckFailed': '更新检查失败（HTTP {status}）',
   'errors.noUpdatePending': '没有可下载的更新',
-  'errors.pathNotMinted': '路径未通过文件对话框或拖放选择',
-  'errors.memoryUnavailable': '此版本的应用无法使用记忆功能。',
+  'errors.pathNotMinted': '路径未通过文件对话框选择',
   'errors.documentUnsupported': '{name}：只能添加纯文本文件（笔记、Markdown、代码、CSV、JSON 等）。',
   'errors.documentTooLarge': '{name}：超过 {mb} MB。',
   'errors.httpOnly': '只能打开 http(s) URL',

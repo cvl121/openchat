@@ -1,0 +1,73 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OpenChat",
+  "version": "../package.json",
+  "identifier": "com.openchat.app",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src tavern: http://tavern.localhost data:; font-src 'self'; connect-src ipc: http://ipc.localhost",
+      "capabilities": [
+        "main"
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app",
+      "dmg",
+      "nsis",
+      "appimage",
+      "deb"
+    ],
+    "createUpdaterArtifacts": true,
+    "category": "Productivity",
+    "shortDescription": "AI chat for desktop",
+    "longDescription": "AI chat for desktop: a fast, local-first, native-feeling assistant app",
+    "copyright": "",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "27.0",
+      "hardenedRuntime": true,
+      "dmg": {
+        "appPosition": {
+          "x": 130,
+          "y": 180
+        },
+        "applicationFolderPosition": {
+          "x": 410,
+          "y": 180
+        }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "both"
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "utils"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEMzNjAzRDBCNjc4RTNGRTIKUldUaVA0NW5DejFndzlManVJdTJmd2dnWlo2TG1FTVREeElaTUJjMEUra1BydFNwVGZTcHVyd3oK",
+      "endpoints": [
+        "https://github.com/cvl121/openchat/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

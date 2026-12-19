@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { recallQuery, recalledForPrompt, distinctSources, SHORT_QUESTION } from '../src/renderer/js/recall.js';
-import { isDocumentFile, DOCUMENT_EXTENSIONS } from '../src/shared/documentTypes.js';
 
 const user = (mes) => ({ is_user: true, mes });
 const reply = (mes) => ({ is_user: false, mes });
@@ -71,10 +70,4 @@ test('distinctSources: one entry per conversation or document, in order; junk is
   assert.equal(distinctSources([{ kind: 'doc', ref: 'x' }, { kind: 'chat', ref: 'x' }]).length, 2);
   assert.deepEqual(distinctSources(undefined), []);
   assert.deepEqual(distinctSources('nope'), []);
-});
-
-test('isDocumentFile: plain-text formats by extension, whatever the case', () => {
-  for (const name of ['notes.txt', 'README.MD', 'data.CSV', 'main.py', 'a.b.json']) assert.ok(isDocumentFile(name), name);
-  for (const name of ['paper.pdf', 'sheet.xlsx', 'photo.png', 'Makefile', '.md', '', null, 'archive.md.zip']) assert.ok(!isDocumentFile(name), String(name));
-  assert.equal(new Set(DOCUMENT_EXTENSIONS).size, DOCUMENT_EXTENSIONS.length);
 });

@@ -192,7 +192,7 @@ test('command-line agents: a reply from an installed program, start to finish', 
     const options = await app.evaluate(() => [...document.querySelector('.settings-content select').options].map((o) => o.textContent));
     assert.ok(!options.includes('Claude Code') && !options.includes('Codex CLI'));
     assert.equal(await app.evaluate(async () => (await import('./js/state.js')).state.settings.activeAPI), 'openrouter');
-    // Asked for an agent all the same, the main process starts nothing
+    // Asked for an agent all the same, the Rust side starts nothing
     const before = programs.calls().length;
     const refusal = await app.evaluate(() =>
       window.tavern.llm.complete([{ role: 'user', content: 'hi' }], { provider: 'claude-code', params: {} }).then(

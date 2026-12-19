@@ -2,7 +2,7 @@
 
 /* Every colour is written once as light-dark(light, dark). Which side applies
    follows color-scheme: the OS preference until the page script has read the
-   saved setting (the main process points that preference at the saved theme
+   saved setting (the Rust side points that preference at the saved theme
    before the window opens, so the first paint is already right), then the
    data-theme attribute the script sets. */
 :root {
@@ -65,8 +65,7 @@ html, body {
 #titlebar {
   position: fixed;
   top: 0; left: 0; right: 0;
-  height: 38px;
-  -webkit-app-region: drag;
+  height: 38px; /* shell.js TITLE_STRIP_HEIGHT: a press in this strip moves the window */
   z-index: 5;
   pointer-events: none;
 }
@@ -178,7 +177,6 @@ body.text-buttons #sidebar-nav .nav-btn > span:first-child { display: none; }
   z-index: 40;
   display: flex;
   align-items: center;
-  -webkit-app-region: no-drag;
   transition: left 0.22s ease;
 }
 /* While the resizer drags, track the pointer 1:1 instead of easing after it */
@@ -291,8 +289,8 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px 
 
 #chat-root { display: flex; flex-direction: column; height: calc(100 * var(--vh)); position: relative; }
 
-/* The toolbar sits in the window's title strip (which #titlebar makes
-   draggable), so its controls opt out of dragging to stay clickable. */
+/* The toolbar sits in the window's title strip: a press on its empty parts
+   moves the window, its controls stay clickable (shell.js). */
 .chat-toolbar {
   display: flex; align-items: center; gap: 4px;
   height: 40px;
@@ -300,7 +298,6 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px 
   padding: 0 12px 0 18px;
   transition: padding-left 0.22s ease;
 }
-.chat-toolbar button, .chat-toolbar .meta-link { -webkit-app-region: no-drag; }
 /* Sidebar hidden: clear the toggle docked in the corner (and, on macOS, the
    traffic lights beside it) */
 #app.sidebar-collapsed .chat-toolbar { padding-left: 46px; }

@@ -1,0 +1,342 @@
+//! HTTP as the rest of the app sees it: one `Fetch` that is handed in.
+//! The app hands in `SystemFetch` (follows the system proxy, keeps no
+//! cookies, caches nothing: these are API calls, not page loads); tests hand
+//! in a closure.
+//!
+//! A request has no timeout and no stop signal of its own: the caller wraps
+//! the future (`tokio::time::timeout`, `tokio::select!` with a
+//! `CancellationToken`), and dropping it ends the request, body included.
+
+use bytes::Bytes;
+use futures_util::stream::{self, Stream, StreamExt};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+/// A response body, as the pieces it arrives in.
+pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, FetchError>> + Send>>;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    /// No response: the name did not resolve, nothing answered, TLS failed.
+    #[error("{0}")]
+    Network(String),
+    /// The response began and then broke off.
+    #[error("{0}")]
+    Body(String),
+    /// The body was not the JSON that was asked for.
+    #[error("{0}")]
+    Decode(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub method: Method,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<Vec<u8>>,
+}
+
+impl Request {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self { method: Method::Get, url: url.into(), headers: Vec::new(), body: None }
+    }
+
+    pub fn post(url: impl Into<String>) -> Self {
+        Self { method: Method::Post, url: url.into(), headers: Vec::new(), body: None }
+    }
+
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
+    }
+
+    pub fn body(mut self, body: impl Into<Vec<u8>>) -> Self {
+        self.body = Some(body.into());
+        self
+    }
+
+    /// A JSON body, with its Content-Type.
+    pub fn json(self, value: &serde_json::Value) -> Self {
+        self.header("Content-Type", "application/json").body(value.to_string())
+    }
+
+    /// The value of a header (any case), for tests that look at what was sent.
+    pub fn header_value(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    /// The body as text, for tests that look at what was sent.
+    pub fn body_text(&self) -> String {
+        String::from_utf8_lossy(self.body.as_deref().unwrap_or_default()).into_owned()
+    }
+}
+
+pub struct Response {
+    pub status: u16,
+    /// Names in lower case.
+    pub headers: Vec<(String, String)>,
+    pub body: BodyStream,
+}
+
+impl std::fmt::Debug for Response {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Response").field("status", &self.status).field("headers", &self.headers).finish_non_exhaustive()
+    }
+}
+
+impl Response {
+    pub fn new(status: u16, headers: Vec<(String, String)>, body: BodyStream) -> Self {
+        let headers = headers.into_iter().map(|(name, value)| (name.to_ascii_lowercase(), value)).collect();
+        Self { status, headers, body }
+    }
+
+    /// A response whose body is `body`, in one piece.
+    pub fn text(status: u16, body: impl Into<String>) -> Self {
+        Self::bytes(status, body.into().into_bytes())
+    }
+
+    pub fn bytes(status: u16, body: impl Into<Bytes>) -> Self {
+        Self::chunks(status, [body.into()])
+    }
+
+    /// A JSON response, with its Content-Type.
+    pub fn json(status: u16, value: &serde_json::Value) -> Self {
+        Self::text(status, value.to_string()).with_header("content-type", "application/json")
+    }
+
+    /// A response whose body arrives in these pieces.
+    pub fn chunks<I, B>(status: u16, pieces: I) -> Self
+    where
+        I: IntoIterator<Item = B>,
+        B: Into<Bytes>,
+    {
+        let pieces: Vec<Result<Bytes, FetchError>> = pieces.into_iter().map(|piece| Ok(piece.into())).collect();
+        Self { status, headers: Vec::new(), body: Box::pin(stream::iter(pieces)) }
+    }
+
+    /// A response whose body is this stream (pieces, a break-off, a stall).
+    pub fn stream(status: u16, body: impl Stream<Item = Result<Bytes, FetchError>> + Send + 'static) -> Self {
+        Self { status, headers: Vec::new(), body: Box::pin(body) }
+    }
+
+    pub fn with_header(mut self, name: &str, value: impl Into<String>) -> Self {
+        self.headers.push((name.to_ascii_lowercase(), value.into()));
+        self
+    }
+
+    /// Whether the status is a 2xx.
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    /// The whole body.
+    pub async fn into_bytes(mut self) -> Result<Vec<u8>, FetchError> {
+        let mut all = Vec::new();
+        while let Some(piece) = self.body.next().await {
+            all.extend_from_slice(&piece?);
+        }
+        Ok(all)
+    }
+
+    /// The whole body as text (bytes that are not UTF-8 become U+FFFD).
+    pub async fn into_text(self) -> Result<String, FetchError> {
+        Ok(String::from_utf8_lossy(&self.into_bytes().await?).into_owned())
+    }
+
+    /// The whole body, parsed as JSON.
+    pub async fn into_json<T: serde::de::DeserializeOwned>(self) -> Result<T, FetchError> {
+        serde_json::from_slice(&self.into_bytes().await?).map_err(|err| FetchError::Decode(err.to_string()))
+    }
+}
+
+/// Sends a request and resolves once the response's status and headers are in.
+pub trait Fetch: Send + Sync {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response, FetchError>>;
+}
+
+pub type SharedFetch = Arc<dyn Fetch>;
+
+impl<F, Fut> Fetch for F
+where
+    F: Fn(Request) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Response, FetchError>> + Send + 'static,
+{
+    fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response, FetchError>> {
+        Box::pin(self(request))
+    }
+}
+
+/// A `Fetch` out of a closure: what tests hand in.
+pub fn fetch_fn<F, Fut>(f: F) -> SharedFetch
+where
+    F: Fn(Request) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Response, FetchError>> + Send + 'static,
+{
+    Arc::new(f)
+}
+
+/// The real thing: follows the system's proxy settings (and the usual
+/// environment variables), trusts what the operating system trusts, keeps no
+/// cookies and no cache.
+pub struct SystemFetch {
+    client: reqwest::Client,
+}
+
+impl SystemFetch {
+    /// `user_agent` is sent where a request names none of its own.
+    pub fn new(user_agent: &str) -> Result<Self, FetchError> {
+        // TLS needs its crypto backend named once per process; whoever is
+        // first does it. `ring`: it builds with a C compiler alone on every
+        // platform the app is built for, and the updater plugin uses it too
+        // (one backend in the binary, not two). rustls marks it deprecated
+        // for having no post-quantum key exchange, which no provider's API
+        // asks for.
+        #[allow(deprecated)]
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .connect_timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|err| FetchError::Network(describe(&err)))?;
+        Ok(Self { client })
+    }
+}
+
+/// An error with what caused it: reqwest's own text stops at "error sending request".
+fn describe(err: &reqwest::Error) -> String {
+    let mut text = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
+}
+
+impl Fetch for SystemFetch {
+    fn fetch(&self, request: Request) -> BoxFuture<'_, Result<Response, FetchError>> {
+        Box::pin(async move {
+            let method = reqwest::Method::from_bytes(request.method.as_str().as_bytes()).expect("a known method");
+            let mut builder = self.client.request(method, &request.url);
+            for (name, value) in &request.headers {
+                builder = builder.header(name, value);
+            }
+            if let Some(body) = request.body {
+                builder = builder.body(body);
+            }
+            let response = builder.send().await.map_err(|err| FetchError::Network(describe(&err)))?;
+            let status = response.status().as_u16();
+            let headers = response
+                .headers()
+                .iter()
+                .map(|(name, value)| (name.as_str().to_owned(), String::from_utf8_lossy(value.as_bytes()).into_owned()))
+                .collect();
+            let body = response.bytes_stream().map(|piece| piece.map_err(|err| FetchError::Body(describe(&err))));
+            Ok(Response::new(status, headers, Box::pin(body)))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn a_closure_is_a_fetch() {
+        let fetch = fetch_fn(|request: Request| async move {
+            assert_eq!(request.header_value("accept"), Some("text/plain"));
+            Ok(Response::text(201, format!("{} {}", request.method.as_str(), request.url)).with_header("X-Seen", "yes"))
+        });
+        let response = fetch.fetch(Request::get("http://example.test/a").header("Accept", "text/plain")).await.unwrap();
+        assert!(response.ok());
+        assert_eq!(response.header("x-seen"), Some("yes"));
+        assert_eq!(response.into_text().await.unwrap(), "GET http://example.test/a");
+    }
+
+    #[tokio::test]
+    async fn bodies_come_in_pieces_and_as_json() {
+        let response = Response::chunks(200, ["{\"a\":", "1}"]);
+        let value: serde_json::Value = response.into_json().await.unwrap();
+        assert_eq!(value["a"], 1);
+        assert!(matches!(Response::text(200, "nope").into_json::<serde_json::Value>().await, Err(FetchError::Decode(_))));
+        assert!(!Response::text(404, "").ok());
+    }
+
+    #[tokio::test]
+    async fn system_fetch_talks_to_a_real_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut seen = Vec::new();
+            let mut buffer = [0u8; 1024];
+            while !String::from_utf8_lossy(&seen).ends_with("ping") {
+                let n = socket.read(&mut buffer).await.unwrap();
+                seen.extend_from_slice(&buffer[..n]);
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Reply: 1\r\nContent-Length: 4\r\nConnection: close\r\n\r\npong",
+                )
+                .await
+                .unwrap();
+            String::from_utf8_lossy(&seen).into_owned()
+        });
+        // Not through a proxy the machine may have: this is the loopback
+        let fetch = SystemFetch::new("OpenChat-test/1.0").unwrap();
+        let request = Request::post(format!("http://127.0.0.1:{port}/echo")).header("X-Ask", "1").body("ping");
+        let response = fetch.fetch(request).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("X-Reply"), Some("1"));
+        assert_eq!(response.into_text().await.unwrap(), "pong");
+        let seen = server.await.unwrap().to_lowercase();
+        assert!(seen.starts_with("post /echo http/1.1"), "{seen}");
+        assert!(seen.contains("user-agent: openchat-test/1.0"), "{seen}");
+        assert!(seen.contains("x-ask: 1"), "{seen}");
+        assert!(!seen.contains("cookie:"), "{seen}");
+    }
+
+    #[tokio::test]
+    async fn nothing_listening_is_a_network_error() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let fetch = SystemFetch::new("OpenChat-test/1.0").unwrap();
+        let err = fetch.fetch(Request::get(format!("http://127.0.0.1:{port}/"))).await.unwrap_err();
+        assert!(matches!(err, FetchError::Network(_)), "{err:?}");
+    }
+}

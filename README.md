@@ -8,7 +8,7 @@
 
 **OpenChat** — a fast, local-first, open-source desktop AI chat app: a clean general-purpose assistant with conversation history, file uploads, and image generation. (Character role-play, which earlier versions bundled as "Story mode", is no longer part of OpenChat.)
 
-OpenChat is built for instant startup, no server, no browser tabs, all data on your machine — in a cross-platform codebase with zero build step and zero runtime dependencies (Electron and electron-builder are the only dev dependencies).
+OpenChat is built for instant startup, no server, no browser tabs, all data on your machine. It is a [Tauri](https://tauri.app) app: a small native program written in Rust that shows its interface in the webview your system already has, so there is no browser engine to download or keep in memory. The interface itself is plain JavaScript with no framework and nothing to compile.
 
 | Light | Dark |
 |---|---|
@@ -75,7 +75,7 @@ Regular mode is the default — everything works out of the box with sensible pa
 | [Google Gemini](https://aistudio.google.com) | API key | Streaming via SSE. |
 | [NovelAI](https://novelai.net) | Persistent API token | Image generation only (the image button): NAI Diffusion V3–V5 models with size/steps/sampler/guidance options, Anlas balance shown in Settings → Images. Pair it with any chat provider above. |
 
-All requests run in the Electron main process (no CORS issues) and stream. Rate limits and server errors retry automatically with backoff; a stalled stream times out after two minutes. OpenAI reasoning models (o-series, GPT-5) get their parameter quirks (`max_completion_tokens`, unsupported sampler settings omitted) handled for you. Use **Settings → API → Test Connection** to verify a key with a tiny request.
+All requests are made by the app's native side, never by the page (no CORS issues), follow your system's proxy settings, and stream. Rate limits and server errors retry automatically with backoff; a stalled stream times out after two minutes. OpenAI reasoning models (o-series, GPT-5) get their parameter quirks (`max_completion_tokens`, unsupported sampler settings omitted) handled for you. Use **Settings → API → Test Connection** to verify a key with a tiny request.
 
 ### Command-line agents (Claude Code, Codex CLI)
 
@@ -94,7 +94,7 @@ Both switches are off by default and each asks you to confirm in a system dialog
 
 ## Getting Started
 
-**Download**: grab the installer for your platform from the [latest release](https://github.com/cvl121/openchat/releases/latest) — macOS builds (Apple Silicon & Intel, DMG/zip) are signed and notarized; a Windows 10/11 installer is included (unsigned for now, so SmartScreen may ask you to confirm via "More info → Run anyway"); Linux ships as AppImage and deb. Only the newest release is kept downloadable — older installers are pruned automatically, and the in-app updater always moves you to the current version.
+**Download**: grab the installer for your platform from the [latest release](https://github.com/cvl121/openchat/releases/latest) — macOS builds (a DMG for Apple silicon; macOS 27 or later) are signed and notarized; a Windows 10/11 installer is included (unsigned for now, so SmartScreen may ask you to confirm via "More info → Run anyway"); Linux ships as AppImage and deb. Only the newest release is kept downloadable — older installers are pruned automatically, and the in-app updater always moves you to the current version.
 
 **Or run from source**:
 
@@ -103,6 +103,8 @@ cd openchat
 npm install
 npm start
 ```
+
+Running from source needs [Node.js](https://nodejs.org) 22 or later and [Rust](https://rustup.rs) (and, on Linux, the [packages Tauri builds against](https://tauri.app/start/prerequisites/)). The first `npm start` compiles the app, which takes a few minutes.
 
 1. **Connect** — the first-run wizard walks you through picking a provider and pasting a key, with a built-in connection test. OpenRouter is the recommended starting point, and the only one with **Sign in with OpenRouter**: your browser opens, you approve, and OpenRouter adds a key for OpenChat to your account.
 2. **Chat** — just send a message to the assistant.
@@ -142,12 +144,12 @@ Settings → Data → **Import Data Folder**: select an existing OpenChat data f
 
 ## Data Storage
 
-Everything lives in Electron's user-data directory — macOS: `~/Library/Application Support/OpenChat/`, Windows: `%APPDATA%\OpenChat\`, Linux: `~/.config/OpenChat/`:
+Everything lives in one folder — macOS: `~/Library/Application Support/OpenChat/`, Windows: `%APPDATA%\OpenChat\`, Linux: `~/.config/OpenChat/`:
 
 | Data | Format | Location |
 |------|--------|----------|
 | Conversations | JSONL (line 1 = metadata, then one message per line) | `chats/Assistant/` |
-| Settings & API keys | JSON — keys encrypted at rest via the OS credential store (macOS Keychain, Windows DPAPI, Linux Secret Service/keyring); stored in plain text if no credential store is available | `user/settings.json` |
+| Settings & API keys | JSON — keys encrypted at rest with a key the OS credential store keeps (macOS Keychain, Windows Credential Manager, Linux Secret Service/keyring); stored in plain text if no credential store is available | `user/settings.json` |
 | Presets | JSON | `presets/` |
 | Uploads & generated images | Original files | `uploads/` |
 | Command-line agent workspace | An empty folder the programs are started in | `agent-workspace/` |
@@ -170,23 +172,23 @@ Found a security vulnerability? Please report it privately — see [SECURITY.md]
 
 1. **Report bugs or request features** on the [issue tracker](https://github.com/cvl121/openchat/issues). For bugs, include your OS, the OpenChat version (Settings → General), and steps to reproduce.
 2. **Want to submit code?** Open an issue first describing the change you have in mind. If it's a good fit, we'll discuss the approach there and invite you to contribute.
-3. **Before a PR**: keep changes dependency-free (plain JavaScript, no build step, no framework, no runtime dependencies), match the surrounding code style, and make sure `npm test` passes. Tests run on every pull request and on pushes to main.
+3. **Before a PR**: keep the interface dependency-free (plain JavaScript, no framework, nothing to compile) and add a Rust dependency only when there is no way around it, match the surrounding code style, and make sure `npm run lint` and `npm test` pass. Tests run on every pull request and on pushes to main.
 4. **Translations**: the UI is localized via plain-JS dictionaries in `src/shared/locales/` (one flat `'key': 'string'` file per language, English as the source of truth). Fixing a translation is a normal code change; proposing a new language starts with an issue. A test enforces that every locale has exactly the English key set with all `{placeholders}` intact, so `npm test` will catch mistakes.
 5. **Good first contributions**: translation fixes, bug reports with clear reproduction steps, and documentation improvements are the easiest ways to get involved — and the fastest route to a contributor invitation.
-6. **Code conventions**: user-facing text never lives in components — add a key to `src/shared/locales/en.js` (and every other locale) and reference it with `t('key')`. Build DOM through the `el()` helper in `src/renderer/js/util.js` rather than `innerHTML`. New behavior should come with a unit test in `tests/`.
+6. **Code conventions**: user-facing text never lives in components — add a key to `src/shared/locales/en.js` (and every other locale) and reference it with `t('key')`. Build DOM through the `el()` helper in `src/renderer/js/util.js` rather than `innerHTML`. New behavior should come with a unit test: in `tests/` for the interface, in its crate for the Rust side.
 
 ### Development
 
 ```bash
 git clone https://github.com/cvl121/openchat && cd openchat
 npm install
-npm start     # run the app
-npm test      # run the unit tests (node --test)
+npm start     # build and run the app
+npm test      # run the unit tests (node --test, then cargo test)
 ```
 
-Layout: `src/main/` is the Electron main process (LLM providers in `llm.js`, disk layer in `storage.js`, IPC surface in `ipc.js`), `src/renderer/` is the UI (views in `js/views/`, prompt assembly in `js/promptBuilder.js`), and `src/shared/` is code used by both sides (provider registry, i18n runtime and locale dictionaries, text helpers).
+Layout: `src-tauri/` is the native side, in Rust (the window, the menu and the commands the interface can call in `src/`; LLM providers in `crates/llm`, the disk layer in `crates/store`, the memory index in `crates/memory`), `src/renderer/` is the UI (views in `js/views/`, prompt assembly in `js/promptBuilder.js`, its way to the native side in `js/bridge.js`), and `src/shared/` holds what both sides use (provider registry, i18n runtime and locale dictionaries, text helpers). [AGENTS.md](AGENTS.md) describes it in full.
 
-Debugging tips: switch to Advanced mode and open Settings → Developer for a live log of every API request and response; app data (including chat JSONL you can inspect directly) lives in the user-data directory listed under [Data Storage](#data-storage); the unit tests run in about a second, so `npm test` after every change is cheap.
+Debugging tips: switch to Advanced mode and open Settings → Developer for a live log of every API request and response; app data (including chat JSONL you can inspect directly) lives in the user-data directory listed under [Data Storage](#data-storage); the JavaScript tests run in about a second (`npm run test:js`), so running them after every change to the interface is cheap.
 
 ## License
 

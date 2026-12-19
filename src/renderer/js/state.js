@@ -15,7 +15,7 @@ import { CLI_AGENTS, cliAgentIds, isCliAgent } from '../../shared/cliAgents.js';
 export const PROVIDERS = { ...API_PROVIDERS, ...CLI_AGENTS };
 export { imageProviderIds, isCliAgent };
 
-/** Whether command-line agents are switched on (Settings → Developer; the main process owns the switch). */
+/** Whether command-line agents are switched on (Settings → Developer; the Rust side owns the switch). */
 function cliAgentsEnabled() {
   return state.settings?.cliAgents?.enabled === true;
 }
@@ -84,12 +84,8 @@ export const saveSettingsNow = () => {
   scheduleSettingsSave.cancel();
   return saveNow();
 };
-// Blocking save for beforeunload, where async IPC may never arrive
-export const saveSettingsSync = () => {
-  if (!state.settings) return;
-  scheduleSettingsSave.cancel();
-  return window.tavern.settings.saveSync(state.settings);
-};
+/** Write a settings change that is still waiting on its timer (none: nothing is written). */
+export const flushSettingsSave = () => Promise.resolve(scheduleSettingsSave.flush()).catch(() => {});
 
 /** Load what the app needs before its first paint: the settings and the presets. */
 export async function loadAll() {

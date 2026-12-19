@@ -2,13 +2,14 @@ import js from '@eslint/js';
 import globals from 'globals';
 
 // Minimal flat config: @eslint/js recommended plus the right globals per
-// process. src/main and src/shared run under Node (the ESM main process);
-// src/renderer runs in the sandboxed BrowserWindow; tests run under node:test.
+// place. src/renderer runs in the app's webview; src/shared is imported by
+// the page and, under Node, by tests and by the Rust build (which reads its
+// tables out); tests run under node:test.
 export default [
   js.configs.recommended,
   {
     // .claude/ is gitignored local agent tooling, not part of the app
-    ignores: ['dist/**', 'node_modules/**', 'build/**', 'docs/**', '.claude/**'],
+    ignores: ['dist/**', 'node_modules/**', 'build/**', 'docs/**', '.claude/**', 'src-tauri/target*/**', 'src-tauri/gen/**'],
   },
   {
     languageOptions: {
@@ -17,7 +18,7 @@ export default [
     },
     rules: {
       // Underscore-prefixed args are the project's way of documenting an
-      // intentionally unused parameter (IPC handlers get `_event`), and
+      // intentionally unused parameter, and
       // `catch {}` / `catch (e) {}` are used for best-effort cleanup paths.
       'no-unused-vars': [
         'error',
@@ -36,12 +37,8 @@ export default [
     },
   },
   {
-    files: ['src/main/**/*.js', 'src/shared/**/*.js', 'tests/**/*.js', 'eslint.config.js'],
+    files: ['src/shared/**/*.js', 'tests/**/*.js', 'src-tauri/**/*.mjs', '.github/scripts/**/*.mjs', 'eslint.config.js'],
     languageOptions: { globals: { ...globals.node } },
-  },
-  {
-    files: ['src/main/**/*.cjs', 'src/renderer/**/*.cjs'],
-    languageOptions: { sourceType: 'commonjs', globals: { ...globals.node } },
   },
   {
     files: ['src/renderer/**/*.js'],

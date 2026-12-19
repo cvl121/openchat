@@ -467,7 +467,7 @@ export const es = {
   'whatsnew.version': 'Versión {version}',
   'whatsnew.close': 'Entendido',
 
-  // --- Menu (main process) ------------------------------------------------
+  // --- Menu (Rust side) ------------------------------------------------
   'menu.settings': 'Ajustes…',
   'menu.file': 'Archivo',
   'menu.newChat': 'Nuevo chat',
@@ -476,12 +476,9 @@ export const es = {
   'menu.history': 'Historial de chats',
   'menu.regenerate': 'Regenerar la última respuesta',
   'menu.view': 'Ver',
-  'menu.noGuesses': 'No se encontraron sugerencias',
-  'menu.addToDictionary': 'Añadir al diccionario',
   'menu.copyLink': 'Copiar enlace',
-  'menu.lookUp': 'Buscar “{text}”',
 
-  // --- Errors (main process, user-facing) ---------------------------------
+  // --- Errors (Rust side, user-facing) ---------------------------------
   'errors.connectionStalled': 'La conexión se detuvo — no se recibieron datos durante 2 minutos',
   'errors.requestTimedOut': 'La solicitud agotó el tiempo de espera — sin respuesta tras {minutes} minutos',
   'errors.keyRejected': '{label} rechazó la clave API (HTTP {status}) — revísala en Ajustes → API',
@@ -498,8 +495,7 @@ export const es = {
   'errors.presetNotFound': 'Preajuste no encontrado: {name}',
   'errors.updateCheckFailed': 'Error al buscar actualizaciones (HTTP {status})',
   'errors.noUpdatePending': 'No hay ninguna actualización disponible para descargar',
-  'errors.pathNotMinted': 'La ruta no se seleccionó mediante un diálogo de archivos ni arrastrando y soltando',
-  'errors.memoryUnavailable': 'La memoria no está disponible en esta versión de la aplicación.',
+  'errors.pathNotMinted': 'La ruta no se seleccionó en un diálogo de archivos',
   'errors.documentUnsupported': '{name}: solo se pueden añadir archivos de texto sin formato (notas, Markdown, código, CSV, JSON y similares).',
   'errors.documentTooLarge': '{name}: supera los {mb} MB.',
   'errors.httpOnly': 'Solo se pueden abrir URLs http(s)',

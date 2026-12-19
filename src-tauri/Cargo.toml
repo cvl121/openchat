@@ -1,0 +1,102 @@
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "AGPL-3.0-only"
+rust-version = "1.89"
+
+# One version of each of these for every crate of the app
+[workspace.dependencies]
+openchat-core = { path = "crates/core" }
+openchat-store = { path = "crates/store" }
+openchat-llm = { path = "crates/llm" }
+openchat-memory = { path = "crates/memory" }
+openchat-agents = { path = "crates/agents" }
+openchat-auth = { path = "crates/auth" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net", "process", "fs"] }
+tokio-util = "0.7"
+futures-util = "0.3"
+bytes = "1"
+regex = "1"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+tempfile = "3"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[package]
+name = "openchat"
+version = "0.0.0" # the app's version is package.json's (tauri.conf.json points at it)
+description = "AI chat for desktop"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+build = "build.rs"
+
+[lints]
+workspace = true
+
+[lib]
+name = "openchat_lib"
+path = "src/lib.rs"
+
+[features]
+# The end-to-end harness's way in (tests/e2e/harness.js): a loopback port that
+# runs JavaScript in the window. Never in a build that is shipped.
+e2e = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+openchat-core.workspace = true
+openchat-store.workspace = true
+openchat-llm.workspace = true
+openchat-memory.workspace = true
+openchat-agents.workspace = true
+openchat-auth.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+base64.workspace = true
+uuid.workspace = true
+tauri = { version = "2.13", features = ["devtools"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
+open = "5"
+trash = "5"
+arboard = { version = "3", default-features = false }
+sys-locale = "0.3"
+percent-encoding = "2"
+# The stored API keys: a key the operating system keeps, AES-GCM with it;
+# and reading what the Electron versions stored (see secrets.rs)
+keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+aes-gcm = "0.10"
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+pbkdf2 = "0.12"
+sha1 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

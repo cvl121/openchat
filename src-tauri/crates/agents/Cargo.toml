@@ -1,0 +1,27 @@
+[package]
+name = "openchat-agents"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+openchat-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+indexmap.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+
+# kill(2) for SIGTERM (std can only SIGKILL) and access(2) for "may I run this"
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

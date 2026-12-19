@@ -73,7 +73,7 @@ export async function stageFileObject(file, chat = state.currentChat) {
 }
 
 export function uploadURL(file) {
-  return `tavern://data/uploads/${encodeURIComponent(file)}`;
+  return window.tavern.files.uploadURL(file);
 }
 
 /** Save an upload to disk; the dialog defaults to the Downloads folder. */

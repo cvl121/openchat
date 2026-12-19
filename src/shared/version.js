@@ -1,5 +1,5 @@
-// Version comparison shared by the main process (update check) and the
-// renderer (What's New dialog). Electron-free.
+// Version comparison shared by the Rust side (update check) and the
+// page (What's New dialog). Its Rust twin is src-tauri/crates/core/src/version.rs.
 
 /**
  * Compare dotted version strings numerically ('1.10.0' > '1.2.0'). Returns

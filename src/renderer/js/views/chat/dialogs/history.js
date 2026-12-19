@@ -101,7 +101,7 @@ function openExportDialog(file, chat = null) {
         ? el('button', {
             class: 'btn',
             onclick: () => {
-              navigator.clipboard.writeText(
+              window.tavern.misc.copyText(
                 chat.messages.map((m) => `${m.name}: ${m.mes}`).join('\n\n')
               );
               overlay.close();
