@@ -6,7 +6,7 @@ import { t, setLocale, resolveLocale, currentLocale } from '../../shared/i18n.js
 import { compareVersions } from '../../shared/version.js';
 import { notesSince } from '../../shared/whatsnew.js';
 import { APP_NAME } from '../../shared/appInfo.js';
-import { state, loadAll, scheduleSettingsSave, saveSettingsNow, saveSettingsSync, isCurrentChatGenerating, PROVIDERS, chatProviderIds } from './state.js';
+import { state, loadAll, scheduleSettingsSave, saveSettingsNow, saveSettingsSync, isCurrentChatGenerating, PROVIDERS, chatProviderIds, isCliAgent } from './state.js';
 import { initSidebar, renderSidebar, toggleSidebar } from './views/sidebar.js';
 import {
   initChat,
@@ -92,21 +92,39 @@ async function reloadAll() {
 function showOnboarding() {
   const s = state.settings;
   const body = el('div', {});
+  let closed = false;
+  let stepSeq = 0;
+  let finishTimer = null;
+  let hasSignIn = false;
+  const cancelPending = () => {
+    clearTimeout(finishTimer);
+    finishTimer = null;
+    if (hasSignIn) {
+      hasSignIn = false;
+      window.tavern.openrouter.cancelSignIn().catch(() => {});
+    }
+  };
   const overlay = modal(el('div', {}, el('h2', {}, t('onboarding.title')), body), {
     width: 540,
     onClose: () => {
+      closed = true;
+      stepSeq++;
+      cancelPending();
       s.onboardingComplete = true;
       scheduleSettingsSave();
     },
   });
 
   function stepProvider() {
+    const mine = ++stepSeq;
+    cancelPending();
     clear(body);
+    // API chat providers only — image-only providers live under Images, and CLI
+    // agents are enabled under Settings → API after a native confirmation.
+    const providers = chatProviderIds().filter((id) => !isCliAgent(id));
     body.append(
       el('p', { style: { lineHeight: 1.6, marginBottom: '12px' } }, t('onboarding.intro')),
-      // Chat providers only — image-only ones (NovelAI) are set up under
-      // Settings → API → Image Generation once there's a chat model to pair with
-      ...chatProviderIds().map((id) =>
+      ...providers.map((id) =>
         el(
           'button',
           { class: 'onboarding-provider list-row', onclick: () => stepConnect(id) },
@@ -120,9 +138,12 @@ function showOnboarding() {
       el('div', { class: 'modal-actions' },
         el('button', { class: 'btn', onclick: () => overlay.close() }, t('onboarding.skip')))
     );
+    if (mine === stepSeq) body.querySelector('.onboarding-provider')?.focus();
   }
 
   function stepConnect(providerId) {
+    const mine = ++stepSeq;
+    cancelPending();
     clear(body);
     const provider = PROVIDERS[providerId];
     const keyInput = el('input', {
@@ -149,23 +170,31 @@ function showOnboarding() {
     );
     body.append(status);
 
+    const isCurrent = () => !closed && mine === stepSeq;
     const apply = () => {
       s.activeAPI = providerId;
       if (keyInput.value.trim()) s.apiKeys[providerId] = keyInput.value.trim();
     };
     const finish = () => {
+      if (!isCurrent()) return;
+      clearTimeout(finishTimer);
+      finishTimer = null;
       overlay.close();
       toast(t('onboarding.done'), 'ok');
     };
     // A browser sign-in, where the provider has one, replaces pasting a key:
     // the key it returns is already known to work, so it finishes the wizard
     const signIn = signInControl(providerId, async (key) => {
+      if (!isCurrent()) return;
       keyInput.value = key;
       apply();
       await saveSettingsNow();
       finish();
     });
-    if (signIn) body.insertBefore(signIn, body.querySelector('.form-row'));
+    if (signIn) {
+      hasSignIn = true;
+      body.insertBefore(signIn, body.querySelector('.form-row'));
+    }
     body.append(
       el('div', { class: 'modal-actions' },
         el('button', { class: 'btn', onclick: () => stepProvider() }, t('common.back')),
@@ -189,10 +218,12 @@ function showOnboarding() {
                 params: { ...s.generationParams },
               };
               const result = await window.tavern.llm.test(config);
+              if (!isCurrent()) return;
               status.textContent = t('onboarding.connected', { ms: result.latencyMs });
               status.style.color = 'var(--ok)';
-              setTimeout(finish, 600);
+              finishTimer = setTimeout(finish, 600);
             } catch (err) {
+              if (!isCurrent()) return;
               status.textContent = err.message;
               status.style.color = 'var(--danger)';
               btn.disabled = false;
@@ -232,22 +263,23 @@ function bindShortcuts() {
     if (isModalOpen()) return;
     const inChat = state.view === 'chat';
     const key = e.key.toLowerCase();
-    if (key === '\\') {
+    const plain = !e.shiftKey && !e.altKey;
+    if (key === '\\' && plain) {
       e.preventDefault();
       toggleSidebar();
-    } else if (key === 'n') {
+    } else if (key === 'n' && plain) {
       e.preventDefault();
       if (inChat && !e.repeat) newChat();
-    } else if (key === 'f') {
+    } else if (key === 'f' && plain) {
       e.preventDefault();
       if (inChat) openSearch();
-    } else if (key === 'h' && e.shiftKey) {
+    } else if (key === 'h' && e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (inChat) openHistory();
-    } else if (key === 'r') {
+    } else if (key === 'r' && plain) {
       e.preventDefault();
       if (inChat) regenerateLast();
-    } else if (key === 'z' && !e.shiftKey && state.view === 'chat') {
+    } else if (key === 'z' && plain && state.view === 'chat') {
       const target = e.target;
       const editingText = target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement;
       // An empty #chat-input has no native undo history worth keeping, so
@@ -257,7 +289,7 @@ function bindShortcuts() {
         e.preventDefault();
         chatUndo();
       }
-    } else if (key === ',') {
+    } else if (key === ',' && plain) {
       e.preventDefault();
       navigate('settings');
     }
@@ -384,10 +416,31 @@ async function showUpdateBanner({ version, url }) {
       onclick: () => {
         state.settings.skippedUpdateVersion = version;
         scheduleSettingsSave();
+        if (updateDownload.onChange === sync) updateDownload.onChange = null;
         banner.remove();
       },
     }, t('updates.skipVersion')),
-    el('button', { class: 'update-banner-close', title: t('common.dismiss'), 'aria-label': t('common.dismiss'), onclick: () => banner.remove() }, icon('close', 14))
+    el('button', {
+      class: 'update-banner-close',
+      title: t('common.dismiss'),
+      'aria-label': t('common.dismiss'),
+      onclick: () => {
+        banner.remove();
+        // If dismissed while downloading, re-show the banner once ready so the
+        // finished download isn't stranded without a "Restart now" prompt.
+        if (updateDownload.state === 'downloading') {
+          updateDownload.onChange = () => {
+            if (updateDownload.state === 'ready' && !document.getElementById('update-banner')) {
+              updateDownload.onChange = sync;
+              document.body.append(banner);
+              sync();
+            }
+          };
+        } else if (updateDownload.onChange === sync) {
+          updateDownload.onChange = null;
+        }
+      },
+    }, icon('close', 14))
   );
   document.body.append(banner);
 }

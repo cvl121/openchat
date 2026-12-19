@@ -17,9 +17,10 @@ import {
 } from './storage.js';
 import { registerIPC, applyNativeTheme, mainWindow, showMainWindow } from './ipc.js';
 import { setFetch } from './llm.js';
+import { killAll as killCliAgents } from './cliAgents.js';
 import { scheduleSync, closeMemory } from './memory.js';
 import { checkForUpdate } from './updates.js';
-import { t, setLocale, resolveLocale } from '../shared/i18n.js';
+import { t, setLocale, resolveLocale, currentLocale } from '../shared/i18n.js';
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 
@@ -60,7 +61,7 @@ function createWindow() {
   session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
   session.setPermissionCheckHandler(() => false);
   win.webContents.setWindowOpenHandler(({ url: target }) => {
-    if (/^https?:\/\//.test(target)) shell.openExternal(target);
+    if (/^https?:\/\//.test(target)) shell.openExternal(target).catch(() => {});
     return { action: 'deny' };
   });
   // The window only ever shows the local app page; block any navigation away from it
@@ -217,8 +218,15 @@ function startApp() {
   applyNativeTheme(settings.theme); // before the window is created
   setFetch(systemFetch); // provider requests follow the system proxy
   // The page re-resolves the language at startup and when the setting
-  // changes; the menu is rebuilt in it then
-  registerIPC({ fetchImpl: systemFetch, onLocaleChange: buildMenu });
+  // changes; the menu and spellcheck language follow it then
+  registerIPC({
+    fetchImpl: systemFetch,
+    onLocaleChange: () => {
+      buildMenu();
+      const win = mainWindow();
+      if (win) setSpellcheckLanguage(win, currentLocale());
+    },
+  });
   buildMenu();
   registerUploadsProtocol();
 
@@ -293,7 +301,10 @@ app.on('activate', () => {
   if (app.isReady() && BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
-app.on('quit', () => closeMemory());
+app.on('quit', () => {
+  killCliAgents();
+  closeMemory();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

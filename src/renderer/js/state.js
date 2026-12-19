@@ -78,11 +78,18 @@ export const state = {
   devLog: [], // {time, type: 'REQ'|'RES'|'ERR'|'INFO', message}
 };
 
-const saveNow = () => window.tavern.settings.save(state.settings);
+const saveNow = () => (state.settings ? window.tavern.settings.save(state.settings) : Promise.resolve());
 export const scheduleSettingsSave = debounce(saveNow, 500);
-export const saveSettingsNow = saveNow;
+export const saveSettingsNow = () => {
+  scheduleSettingsSave.cancel();
+  return saveNow();
+};
 // Blocking save for beforeunload, where async IPC may never arrive
-export const saveSettingsSync = () => window.tavern.settings.saveSync(state.settings);
+export const saveSettingsSync = () => {
+  if (!state.settings) return;
+  scheduleSettingsSave.cancel();
+  return window.tavern.settings.saveSync(state.settings);
+};
 
 /** Load what the app needs before its first paint: the settings and the presets. */
 export async function loadAll() {

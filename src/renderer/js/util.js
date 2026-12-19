@@ -202,7 +202,7 @@ export function toast(message, kind = 'info') {
   toastTimer = setTimeout(() => node.classList.remove('visible'), duration);
 }
 
-const FOCUSABLE = 'a[href], button:not([disabled]), textarea, input, select, [tabindex]:not([tabindex="-1"])';
+const FOCUSABLE = 'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 // Open modals, bottom → top. Escape and the Tab trap act only on the topmost
 // one, so a confirm dialog over an editor doesn't close both at once.
@@ -277,11 +277,20 @@ export function modal(contentNode, { width = 520, onClose, dismissOnOverlay = tr
     }
     // Keep Tab focus inside the dialog
     if (e.key !== 'Tab' || !document.contains(box)) return;
-    const focusables = box.querySelectorAll(FOCUSABLE);
-    if (!focusables.length) return;
+    const focusables = [...box.querySelectorAll(FOCUSABLE)].filter((node) =>
+      typeof node.checkVisibility === 'function' ? node.checkVisibility() : node.offsetParent !== null
+    );
+    if (!focusables.length) {
+      e.preventDefault();
+      box.focus();
+      return;
+    }
     const first = focusables[0];
     const last = focusables[focusables.length - 1];
-    if (e.shiftKey && (document.activeElement === first || document.activeElement === box)) {
+    if (!box.contains(document.activeElement) || document.activeElement === box) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    } else if (e.shiftKey && document.activeElement === first) {
       e.preventDefault();
       last.focus();
     } else if (!e.shiftKey && document.activeElement === last) {

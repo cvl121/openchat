@@ -58,3 +58,18 @@ test('an entry that inflates past the size bound is rejected, not allocated', ()
   assert.throws(() => zipEntries(many, { maxTotalBytes: 60_000 }), /too large/);
   assert.equal(zipEntries(many, { maxTotalBytes: 80_000 }).length, 2);
 });
+
+test('extensionless names are not treated as images and EOCD signature in comment is ignored', () => {
+  const zip = makeZip([
+    { name: 'png', data: PNG },
+    { name: 'dir/webp', data: Buffer.from('RIFF') },
+    { name: 'real.png', data: PNG },
+  ]);
+  assert.deepEqual(zipImageDataURLs(zip), [`data:image/png;base64,${PNG.toString('base64')}`]);
+
+  // Append a ZIP comment whose bytes contain the EOCD signature (PK\x05\x06) followed by more comment text
+  const fakeSig = Buffer.concat([Buffer.from([0x50, 0x4b, 0x05, 0x06]), Buffer.alloc(18), Buffer.from('comment!')]);
+  const withComment = Buffer.concat([zip, fakeSig]);
+  withComment.writeUInt16LE(fakeSig.length, zip.length - 2);
+  assert.equal(zipEntries(withComment).length, 3);
+});

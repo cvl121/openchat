@@ -111,17 +111,26 @@ export async function status() {
   return { ...storage.cliAgentsState(), agents };
 }
 
+// Serialize switch changes so an earlier confirmation dialog cannot overwrite
+// a concurrent disable or re-enable agents without an 'enable' prompt.
+let configureQueue = Promise.resolve();
+
 /**
  * Change the switches. Switching something on is confirmed by the user in a
  * dialog the main process shows (`confirm(what)` resolves true or false);
  * switching off needs no question. Returns the switches as they now are.
  */
-export async function configure(next, { confirm }) {
-  const current = storage.cliAgentsState();
-  const wanted = { enabled: next?.enabled === true, dataAccess: next?.enabled === true && next?.dataAccess === true };
-  if (wanted.enabled && !current.enabled && !(await confirm('enable'))) return current;
-  if (wanted.dataAccess && !current.dataAccess && !(await confirm('dataAccess'))) wanted.dataAccess = false;
-  return storage.setCliAgents(wanted);
+export function configure(next, { confirm }) {
+  const run = async () => {
+    const current = storage.cliAgentsState();
+    const wanted = { enabled: next?.enabled === true, dataAccess: next?.enabled === true && next?.dataAccess === true };
+    if (wanted.enabled && !current.enabled && !(await confirm('enable'))) return current;
+    if (wanted.dataAccess && !current.dataAccess && !(await confirm('dataAccess'))) wanted.dataAccess = false;
+    return storage.setCliAgents(wanted);
+  };
+  const result = configureQueue.then(run, run);
+  configureQueue = result.catch(() => {});
+  return result;
 }
 
 /** The folder a program is started in: empty, and the app's own. */
@@ -176,6 +185,25 @@ function abortError() {
   return err;
 }
 
+const SAFE_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@-]*$/;
+const liveChildren = new Set();
+
+/** Stop every running CLI agent child process (called on app quit). */
+export function killAll() {
+  for (const child of liveChildren) {
+    try {
+      child.kill('SIGTERM');
+    } catch {}
+    const forced = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {}
+    }, KILL_GRACE_MS);
+    forced.unref?.();
+  }
+  liveChildren.clear();
+}
+
 /**
  * Ask a command-line agent for a reply. Same contract as llm.sendMessage:
  * text arrives through onChunk as it is produced and the whole reply is the
@@ -192,11 +220,16 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
   if (!program) throw new Error(t('errors.agentNotFound', { label: agent.label, command: agent.command }));
   if (signal?.aborted) throw abortError();
 
+  const rawModel = typeof config.model === 'string' ? config.model.trim() : '';
+  if (rawModel && !SAFE_MODEL_RE.test(rawModel)) {
+    throw failure(id, `invalid model name: ${rawModel}`);
+  }
+
   const cwd = workspaceDir();
   const dirs = switches.dataAccess ? readableDirs() : [];
   const { args, prompt, readLine } = invocationFor(id, {
     messages,
-    model: typeof config.model === 'string' ? config.model.trim() : '',
+    model: rawModel,
     readDirs: dirs.map((d) => d.path),
     readNote: dataAccessNote(dirs),
     cwd,
@@ -210,7 +243,9 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
       reject(failure(id, err.message));
       return;
     }
+    liveChildren.add(child);
     let full = '';
+    let needBreak = false;
     let buffered = '';
     let stderr = '';
     let reported = null; // an error the program reported in its stream
@@ -254,9 +289,17 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
     const take = (line) => {
       for (const event of readLine(line)) {
         if (settled) return; // stopped: what still arrives belongs to nobody
-        if (event.text) {
-          // A program that delivers whole messages may send several: keep them apart
-          const piece = event.whole && full ? `\n\n${event.text}` : event.text;
+        if (event.textBreak) {
+          if (full) needBreak = true;
+        } else if (event.text) {
+          // A program that delivers whole messages or resumes after a tool call
+          // may send several text blocks: keep them separated
+          let sep = '';
+          if (full && (event.whole || needBreak)) {
+            if (!full.endsWith('\n\n')) sep = full.endsWith('\n') ? '\n' : '\n\n';
+          }
+          needBreak = false;
+          const piece = sep ? `${sep}${event.text}` : event.text;
           full += piece;
           onChunk?.(piece);
         } else if (event.reasoning) {
@@ -293,13 +336,21 @@ export async function sendMessage(messages, config, onChunk, { signal, onReasoni
     child.stderr.on('data', (chunk) => {
       stderr = (stderr + chunk).slice(-STDERR_KEEP);
     });
-    child.on('error', (err) => finish(reject, failure(id, err.message)));
+    child.on('error', (err) => {
+      liveChildren.delete(child);
+      finish(reject, failure(id, err.message));
+    });
     child.on('exit', () => clearTimeout(forced));
-    child.on('close', (code) => {
+    child.on('close', (code, exitSignal) => {
+      liveChildren.delete(child);
       clearTimeout(forced);
       if (buffered.trim()) take(buffered);
       if (reported) return finish(reject, failure(id, reported));
-      if (!full) return finish(reject, failure(id, stderr || (code ? `exit code ${code}` : '')));
+      if (code !== 0) {
+        const detail = stderr || (code != null ? `exit code ${code}` : `signal ${exitSignal}`);
+        return finish(reject, failure(id, detail));
+      }
+      if (!full) return finish(reject, failure(id, stderr));
       finish(resolve, full);
     });
     // The program may exit before it has read everything (not signed in, bad option)

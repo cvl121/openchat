@@ -54,7 +54,7 @@ function resultPage(title, body) {
   );
 }
 
-function respond(res, status, html) {
+function respond(res, status, html, onFinish = null) {
   res.writeHead(status, {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
@@ -63,7 +63,8 @@ function respond(res, status, html) {
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
     Connection: 'close',
   });
-  res.end(html);
+  if (onFinish) res.end(html, onFinish);
+  else res.end(html);
 }
 
 function listen(server, host, port) {
@@ -125,14 +126,15 @@ export async function signIn({ openExternal, fetchImpl = fetch, timeoutMs = SIGN
 
   let finished = false;
   const session = {};
-  const finish = (err, key) => {
+  const finish = (err, key, { graceful = false } = {}) => {
     if (finished) return;
     finished = true;
     clearTimeout(timer);
     if (active === session) active = null;
     for (const server of servers) {
       server.close();
-      server.closeAllConnections?.();
+      if (graceful) server.closeIdleConnections?.();
+      else server.closeAllConnections?.();
     }
     if (err) settle.reject(err);
     else settle.resolve(key);
@@ -143,7 +145,13 @@ export async function signIn({ openExternal, fetchImpl = fetch, timeoutMs = SIGN
   let port = 0;
   let exchanging = false;
   const onRequest = async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    let url;
+    try {
+      url = new URL(req.url ?? '/', 'http://localhost');
+    } catch {
+      respond(res, 400, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
+      return;
+    }
     // The Host check keeps a page on another origin from reaching this
     // server through a DNS name it controls
     const host = String(req.headers.host ?? '');
@@ -152,27 +160,34 @@ export async function signIn({ openExternal, fetchImpl = fetch, timeoutMs = SIGN
       respond(res, 404, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
       return;
     }
+    if (exchanging || finished) {
+      respond(res, 400, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
+      return;
+    }
     const code = url.searchParams.get('code');
     if (!code) {
       // OpenRouter sends no code (and no state) when the user declines
-      respond(res, 200, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
-      finish(new Error(t('errors.signInDenied')));
+      respond(res, 200, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })), () =>
+        finish(new Error(t('errors.signInDenied')), null, { graceful: true })
+      );
       return;
     }
     // A code that doesn't carry this sign-in's state did not come from the
     // page this app opened: answer it, and keep waiting for the real one
-    if (!sameString(url.searchParams.get('state') ?? '', state) || exchanging || finished) {
+    if (!sameString(url.searchParams.get('state') ?? '', state)) {
       respond(res, 400, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
       return;
     }
     exchanging = true;
     try {
       const key = await exchangeCode(code, verifier, fetchImpl);
-      respond(res, 200, resultPage(t('auth.pageDoneTitle'), t('auth.pageDoneBody', { app: APP_NAME })));
-      finish(null, key);
+      respond(res, 200, resultPage(t('auth.pageDoneTitle'), t('auth.pageDoneBody', { app: APP_NAME })), () =>
+        finish(null, key, { graceful: true })
+      );
     } catch (err) {
-      respond(res, 200, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })));
-      finish(err);
+      respond(res, 200, resultPage(t('auth.pageFailedTitle'), t('auth.pageFailedBody', { app: APP_NAME })), () =>
+        finish(err, null, { graceful: true })
+      );
     }
   };
 
@@ -180,11 +195,21 @@ export async function signIn({ openExternal, fetchImpl = fetch, timeoutMs = SIGN
     const v4 = http.createServer(onRequest);
     servers.push(v4);
     port = await listen(v4, '127.0.0.1', 0);
+    if (finished) {
+      v4.close();
+      v4.closeAllConnections?.();
+      return result;
+    }
     // "localhost" resolves to ::1 first on some systems; answer there too
     // when the machine has IPv6 loopback and the port is free on it
     const v6 = http.createServer(onRequest);
     try {
       await listen(v6, '::1', port);
+      if (finished) {
+        v6.close();
+        v6.closeAllConnections?.();
+        return result;
+      }
       servers.push(v6);
     } catch {
       v6.close();

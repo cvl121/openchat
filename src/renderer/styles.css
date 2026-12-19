@@ -187,7 +187,7 @@ body.sidebar-resizing #sidebar-toggle { transition: none; }
    lights in the corner itself, so land just right of them; Windows/Linux
    keep their native title bar above the page, so the corner is free. */
 body:has(#app.sidebar-collapsed) #sidebar-toggle { left: 10px; }
-body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
+body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px / var(--ui-scale)); }
 
 /* Visually hidden, still read by assistive tech */
 .sr-only {
@@ -304,7 +304,7 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: 80px; }
 /* Sidebar hidden: clear the toggle docked in the corner (and, on macOS, the
    traffic lights beside it) */
 #app.sidebar-collapsed .chat-toolbar { padding-left: 46px; }
-body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: 116px; }
+body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: calc(80px / var(--ui-scale) + 36px); }
 #app:not(.sidebar-collapsed) .toolbar-new { display: none; }
 .chat-toolbar .chat-title {
   /* Never squeezed to nothing by the controls on the right */
@@ -865,10 +865,10 @@ button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
 /* Send is the one filled control on the screen */
 .send-btn { width: 34px; height: 34px; margin: 2px; background: var(--accent); color: var(--accent-text); }
 .send-btn:hover { background: var(--accent-hover); color: var(--accent-text); }
-.send-btn.stop { background: var(--text); color: var(--bg); }
-.send-btn.stop:hover { background: var(--text-dim); color: var(--bg); }
 .send-btn.btn-text { width: auto; border-color: transparent; background: var(--accent); }
 .send-btn.btn-text:hover { background: var(--accent-hover); }
+.send-btn.stop { background: var(--text); color: var(--bg); }
+.send-btn.stop:hover { background: var(--text-dim); color: var(--bg); }
 .img-toggle.active {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent-hover);
@@ -923,7 +923,8 @@ button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
   opacity: 0;
   transition: opacity 0.15s;
 }
-.msg-attachment-frame:hover .img-save-btn { opacity: 1; }
+.msg-attachment-frame:hover .img-save-btn,
+.msg-attachment-frame:focus-within .img-save-btn { opacity: 1; }
 .image-viewer-box { text-align: center; }
 
 /* --------------------------------------------- Chat tools & onboarding */

@@ -137,7 +137,20 @@ parentPort.on('message', ({ id, op, args }) => {
         } finally {
           fs.closeSync(fd);
         }
-        fs.renameSync(tmp, args.path);
+        if (process.platform !== 'win32') {
+          fs.renameSync(tmp, args.path);
+        } else {
+          const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+          for (let attempt = 0; ; attempt++) {
+            try {
+              fs.renameSync(tmp, args.path);
+              break;
+            } catch (err) {
+              if (attempt >= 5 || (err?.code !== 'EPERM' && err?.code !== 'EBUSY' && err?.code !== 'EACCES')) throw err;
+              Atomics.wait(waitBuf, 0, 0, 15 * (attempt + 1));
+            }
+          }
+        }
       } catch (err) {
         try { fs.rmSync(tmp, { force: true }); } catch {}
         throw err;
@@ -216,7 +229,13 @@ function chatWorkerCall(op, args) {
     const id = ++chatWorkerSeq;
     chatWorkerJobs.set(id, { resolve, reject });
     worker.ref(); // keep the process alive while a job is pending
-    worker.postMessage({ id, op, args });
+    try {
+      worker.postMessage({ id, op, args });
+    } catch (err) {
+      chatWorkerJobs.delete(id);
+      if (!chatWorkerJobs.size) worker.unref();
+      reject(err);
+    }
   });
 }
 
@@ -260,8 +279,8 @@ export async function flushChatWrites(timeoutMs = QUIT_FLUSH_MS) {
 // matches (chat filenames carry a random id, so no two chats collide).
 const deletedChats = new Set();
 const tombstoneKey = (full) => full.toLowerCase();
-// The ones whose file is still on its way to the trash
-const deletesUnderWay = new Set();
+// Refcount of in-flight deletes per path (file still on its way to the trash)
+const deletesUnderWay = new Map();
 
 /**
  * Whether a write to this conversation has to be dropped. A file that is there
@@ -272,7 +291,7 @@ const deletesUnderWay = new Set();
 function isDeletedChat(full) {
   const key = tombstoneKey(full);
   if (!deletedChats.has(key)) return false;
-  if (deletesUnderWay.has(key) || !fs.existsSync(full)) return true;
+  if ((deletesUnderWay.get(key) ?? 0) > 0 || !fs.existsSync(full)) return true;
   deletedChats.delete(key);
   return false;
 }
@@ -302,6 +321,7 @@ export async function listChats(folder) {
     if (!isChatFile(file)) continue;
     try {
       const full = path.join(dir, file);
+      if ((deletesUnderWay.get(tombstoneKey(full)) ?? 0) > 0) continue;
       const st = fs.statSync(full);
       const cacheKey = `${folder}/${file}`;
       const cached = chatListCache.get(cacheKey);
@@ -394,19 +414,22 @@ export async function rewriteChat(folder, file, metadata, messages) {
 /** Delete a conversation (to the OS trash where there is one). Later writes to it are dropped. */
 export async function deleteChat(folder, file) {
   const full = listedChild(chatsDirFor(folder), file);
+  const key = tombstoneKey(full);
   // Tombstone first: writes arriving while the queue drains or the file is
   // on its way to the trash are dropped rather than recreating it
-  deletedChats.add(tombstoneKey(full));
-  deletesUnderWay.add(tombstoneKey(full));
+  deletedChats.add(key);
+  deletesUnderWay.set(key, (deletesUnderWay.get(key) ?? 0) + 1);
   try {
     await drainChatQueue(); // a queued rewrite must not resurrect the file
     await removeFile(full);
   } catch (err) {
-    // Still on disk — it must stay writable
-    deletedChats.delete(tombstoneKey(full));
+    // Still on disk — it must stay writable (unless another delete succeeded)
+    if (fs.existsSync(full)) deletedChats.delete(key);
     throw err;
   } finally {
-    deletesUnderWay.delete(tombstoneKey(full));
+    const remaining = (deletesUnderWay.get(key) ?? 1) - 1;
+    if (remaining > 0) deletesUnderWay.set(key, remaining);
+    else deletesUnderWay.delete(key);
   }
   chatListCache.delete(`${folder}/${file}`);
   return true;

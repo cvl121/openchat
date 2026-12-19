@@ -111,7 +111,28 @@ export async function removeFile(full) {
       // e.g. no trash on this filesystem — fall through to hard delete
     }
   }
-  fs.unlinkSync(full);
+  fs.rmSync(full, { force: true });
+}
+
+// On Windows, MoveFileExW fails with EPERM/EBUSY when another handle (recall
+// indexing, antivirus) briefly holds the target or temp file.
+const WIN_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+
+function renameReplacingSync(tmp, dest) {
+  if (process.platform !== 'win32') {
+    fs.renameSync(tmp, dest);
+    return;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, dest);
+      return;
+    } catch (err) {
+      if (attempt >= 5 || !WIN_RETRY_CODES.has(err?.code)) throw err;
+      Atomics.wait(sleepBuf, 0, 0, 15 * (attempt + 1));
+    }
+  }
 }
 
 /**
@@ -135,7 +156,7 @@ export function writeFileAtomic(filePath, data) {
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(tmp, filePath);
+    renameReplacingSync(tmp, filePath);
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }); } catch {}
     throw err;

@@ -76,7 +76,9 @@ export function promptFromMessages(messages) {
   const list = (messages ?? []).filter((m) => m && typeof m.content === 'string');
   let start = 0;
   const system = [];
-  while (start < list.length && list[start].role === 'system') system.push(list[start++].content.trim());
+  // Stop at volatile system blocks (e.g. turn-1 recalled passages) so they stay
+  // inline as "[Note from the app]" instead of entering --system-prompt.
+  while (start < list.length && list[start].role === 'system' && !list[start].volatile) system.push(list[start++].content.trim());
   const rest = list.slice(start);
   // The request is the last user message; everything before it is history
   let last = rest.length - 1;
@@ -191,7 +193,8 @@ export function invocationFor(id, { messages, model = '', readDirs = [], readNot
     system = '';
   };
   if (id === 'claude-code') {
-    if (system.length > MAX_SYSTEM_ARG_CHARS) lead();
+    // A leading '-' could be misparsed by CLI option parsers as a flag
+    if (system.length > MAX_SYSTEM_ARG_CHARS || system.startsWith('-')) lead();
     return { args: claudeCodeArgs({ model, system, readDirs }), prompt, readLine: readClaudeCodeLine };
   }
   // Codex CLI documents no option for a system prompt: it leads the prompt
@@ -221,6 +224,7 @@ export function readClaudeCodeLine(line) {
   if (!o) return [];
   if (o.type === 'stream_event') {
     const e = o.event ?? {};
+    if (e.type === 'content_block_start' && e.content_block?.type === 'text') return [{ textBreak: true }];
     if (e.type === 'content_block_delta') {
       if (e.delta?.type === 'text_delta' && e.delta.text) return [{ text: e.delta.text }];
       if (e.delta?.type === 'thinking_delta' && e.delta.thinking) return [{ reasoning: e.delta.thinking }];

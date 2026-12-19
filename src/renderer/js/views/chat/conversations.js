@@ -8,7 +8,6 @@ import { t } from '../../../../shared/i18n.js';
 import { hooks, nextSelection, isLatestSelection, isCurrentConversation, isDeleted, markDeleted, unmarkDeleted, inlineEditOpen, updateChatTitleInPlace } from './session.js';
 import { cancelOneShots } from './oneShot.js';
 import { persistChatMetadata } from './store.js';
-import { pending } from './attachments.js';
 
 /**
  * Drop everything held in memory for a chat that is being deleted. The run is
@@ -77,14 +76,16 @@ export async function openConversation(file, token = nextSelection()) {
   // A mid-stream run keeps its chat live in memory — reuse it so the reply
   // keeps streaming in place instead of loading the stale on-disk copy.
   const run = runFor(file);
+  const wasDeletedBefore = isDeleted(file);
   const loaded = run ? run.chat : await window.tavern.chats.load(file);
-  // It loaded, so it exists: a file of this name that was deleted earlier in
-  // the session has come back (a data-folder import) and is writable again
-  unmarkDeleted(file);
-  if (!isLatestSelection(token)) return false; // a newer selection took over meanwhile
+  // If the chat was deleted while chats.load was awaiting, never resurrect it.
+  // Otherwise, loading a file that was deleted earlier (e.g. re-imported) makes
+  // it writable again.
+  if (!wasDeletedBefore && isDeleted(file)) return false;
+  if (wasDeletedBefore) unmarkDeleted(file);
+  if (!isLatestSelection(token) || state.view !== 'chat') return false;
   state.currentChat = loaded;
   state.undoStack = [];
-  pending.list = [];
   clearUnread(file);
   hooks.renderChat({ scrollBottom: true });
   hooks.renderSidebar();
@@ -104,12 +105,11 @@ export async function newChat({ token = nextSelection() } = {}) {
     return;
   }
   const created = await window.tavern.chats.create(userName());
-  if (!isLatestSelection(token)) return; // user switched elsewhere while the file was created
+  if (!isLatestSelection(token) || state.view !== 'chat') return; // user switched elsewhere while the file was created
   state.currentChat = created;
   state.undoStack = [];
-  pending.list = [];
   await refreshConversations(); // the new conversation joins the list
-  if (!isLatestSelection(token)) return;
+  if (!isLatestSelection(token) || state.view !== 'chat') return;
   hooks.renderChat({ scrollBottom: true });
 }
 
@@ -160,13 +160,21 @@ export async function deleteConversation(file) {
 }
 
 /** Give a conversation a title (the sidebar's Rename, and the automatic title). */
-export async function renameConversation(file, title) {
+export async function renameConversation(file, title, { onlyIfTitle } = {}) {
+  if (isDeleted(file)) return false;
   // Prefer the live in-memory chat (current or mid-stream run) so a later
   // rewrite from the run doesn't clobber the rename with stale metadata.
-  const run = runFor(file);
-  const chat = isCurrentConversation(file)
-    ? state.currentChat
-    : run?.chat ?? await window.tavern.chats.load(file);
+  const live = () => (isCurrentConversation(file) ? state.currentChat : runFor(file)?.chat);
+  let chat = live();
+  if (!chat) {
+    const loaded = await window.tavern.chats.load(file);
+    if (isDeleted(file)) return false;
+    // The user may have opened the chat or started a run while load() awaited
+    chat = live() ?? loaded;
+  }
+  if (onlyIfTitle !== undefined && chat.metadata.title && chat.metadata.title !== onlyIfTitle) {
+    return false;
+  }
   chat.metadata.title = title;
   await persistChatMetadata(chat);
   await refreshConversations();
@@ -175,6 +183,7 @@ export async function renameConversation(file, title) {
     if (inlineEditOpen()) updateChatTitleInPlace(title);
     else hooks.renderChat();
   }
+  return true;
 }
 
 /** Ctrl+Tab / Ctrl+Shift+Tab: cycle through the conversations. */

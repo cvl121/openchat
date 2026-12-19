@@ -20,17 +20,27 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
   scope.value = initialScope;
   const results = el('div', { class: 'search-results' });
   content.append(el('div', { class: 'form-inline' }, input, scope), results);
-  const overlay = modal(content, { width: 620 });
 
   // Query token: a slow global search that resolves after the user typed
   // more must not paint stale rows over the newer query's results.
   let querySeq = 0;
+  let timer;
+  const overlay = modal(content, {
+    width: 620,
+    onClose: () => {
+      clearTimeout(timer);
+      querySeq++;
+    },
+  });
+
   async function run() {
+    clearTimeout(timer);
     const mine = ++querySeq;
     const q = input.value.trim();
     clear(results);
     if (q.length < 2) return;
-    if (scope.value === 'current' && state.currentChat) {
+    if (scope.value === 'current') {
+      if (!state.currentChat) return;
       const matches = [];
       const folded = foldText(q);
       const messages = state.currentChat.messages;
@@ -70,7 +80,6 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
       }
     }
   }
-  let timer;
   input.addEventListener('input', () => {
     clearTimeout(timer);
     timer = setTimeout(run, 250);

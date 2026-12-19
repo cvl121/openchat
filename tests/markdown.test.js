@@ -212,3 +212,26 @@ test('emphasis: nesting, underscores, and asterisks that are not emphasis', () =
   assert.equal(renderMarkdown('call my_var_name and other_thing_'), '<p>call my_var_name and other_thing_</p>');
   assert.match(renderMarkdown('***both***'), /<em class='md-action'><strong>both<\/strong><\/em>/);
 });
+
+test('bare-URL autolink keeps text after angle brackets and stops at quotes', () => {
+  assert.equal(
+    renderMarkdown('Visit https://example.com>hello world'),
+    "<p>Visit <a class='md-link' href='https://example.com'>https://example.com</a>&gt;hello world</p>"
+  );
+  assert.equal(
+    renderMarkdown("See https://example.com's docs"),
+    "<p>See <a class='md-link' href='https://example.com'>https://example.com</a>'s docs</p>"
+  );
+  assert.equal(
+    renderMarkdown('Visit https://example.com"hello"'),
+    "<p>Visit <a class='md-link' href='https://example.com'>https://example.com</a><span class='md-quote'>\"hello\"</span></p>"
+  );
+});
+
+test('unclosed double quote does not suffer quadratic backtracking', () => {
+  const start = performance.now();
+  const input = `"${'a'.repeat(30_000)}`;
+  const html = renderMarkdown(input);
+  assert.ok(performance.now() - start < 500, 'quote scan should run in linear time');
+  assert.equal(html, `<p>${input}</p>`);
+});

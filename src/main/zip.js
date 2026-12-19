@@ -5,6 +5,7 @@
 // No dependency: the app has none at runtime and a full zip library would
 // be overkill for "one or two PNGs in a stored/deflated archive".
 
+import path from 'node:path';
 import zlib from 'node:zlib';
 import { IMAGE_MIME } from '../shared/dataurl.js';
 
@@ -31,7 +32,7 @@ export function zipEntries(input, { maxEntryBytes = MAX_ZIP_ENTRY_BYTES, maxTota
   const minEOCD = buf.length - 22;
   let eocd = -1;
   for (let i = minEOCD; i >= Math.max(0, minEOCD - 65535); i--) {
-    if (buf.readUInt32LE(i) === SIG_EOCD) {
+    if (buf.readUInt32LE(i) === SIG_EOCD && buf.readUInt16LE(i + 20) === buf.length - (i + 22)) {
       eocd = i;
       break;
     }
@@ -51,6 +52,9 @@ export function zipEntries(input, { maxEntryBytes = MAX_ZIP_ENTRY_BYTES, maxTota
     const extraLen = buf.readUInt16LE(offset + 30);
     const commentLen = buf.readUInt16LE(offset + 32);
     const localOffset = buf.readUInt32LE(offset + 42);
+    if (offset + 46 + nameLen + extraLen + commentLen > buf.length) {
+      throw new Error('corrupt zip central directory');
+    }
     const name = buf.toString('utf8', offset + 46, offset + 46 + nameLen);
     offset += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
@@ -62,12 +66,13 @@ export function zipEntries(input, { maxEntryBytes = MAX_ZIP_ENTRY_BYTES, maxTota
     const dataStart = localOffset + 30 + buf.readUInt16LE(localOffset + 26) + buf.readUInt16LE(localOffset + 28);
     if (dataStart + compressedSize > buf.length) throw new Error(`truncated zip entry: ${name}`);
     const raw = buf.subarray(dataStart, dataStart + compressedSize);
+    const remainingBudget = Math.min(maxEntryBytes, maxTotalBytes - total);
     let data;
     if (method === METHOD_STORED) {
       data = raw;
     } else if (method === METHOD_DEFLATE) {
       try {
-        data = zlib.inflateRawSync(raw, { maxOutputLength: maxEntryBytes });
+        data = zlib.inflateRawSync(raw, { maxOutputLength: Math.max(0, remainingBudget) });
       } catch (err) {
         if (err?.code === 'ERR_BUFFER_TOO_LARGE') throw new Error(`zip entry too large: ${name}`);
         throw err;
@@ -86,7 +91,8 @@ export function zipEntries(input, { maxEntryBytes = MAX_ZIP_ENTRY_BYTES, maxTota
 export function zipImageDataURLs(input) {
   return zipEntries(input)
     .map(({ name, data }) => {
-      const mime = IMAGE_MIME[name.split('.').pop().toLowerCase()];
+      const ext = path.extname(name).slice(1).toLowerCase();
+      const mime = ext ? IMAGE_MIME[ext] : null;
       return mime ? `data:${mime};base64,${data.toString('base64')}` : null;
     })
     .filter(Boolean);

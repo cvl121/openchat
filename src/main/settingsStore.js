@@ -186,14 +186,21 @@ export function cliAgentsState() {
 export function setCliAgents(next) {
   const value = cleanCliAgents(next);
   let raw = {};
-  try {
-    raw = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) raw = {};
-  } catch {}
+  const file = settingsPath();
+  if (fs.existsSync(file)) {
+    const text = fs.readFileSync(file, 'utf8');
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) raw = parsed;
+    } catch (err) {
+      const salvaged = quarantineCorruptSettings(text, err);
+      if (salvaged) raw.apiKeysEncrypted = salvaged;
+    }
+  }
   raw.cliAgents = value;
   // With the agents off, a conversation must not be left pointing at one
   if (!value.enabled && isCliAgent(raw.activeAPI)) raw.activeAPI = DEFAULT_SETTINGS.activeAPI;
-  writeFileAtomic(settingsPath(), JSON.stringify(raw, null, 2));
+  writeFileAtomic(file, JSON.stringify(raw, null, 2));
   guardedCliAgents = value;
   return { ...value };
 }

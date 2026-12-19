@@ -371,7 +371,8 @@ export function buildMessages({
   // turn, which `volatile` tells the request builder.
   if (retrievedBlock) {
     const at = messages.findLastIndex((m) => m.role === 'user');
-    messages.splice(at, 0, { role: 'system', content: retrievedBlock, volatile: true });
+    if (at !== -1) messages.splice(at, 0, { role: 'system', content: retrievedBlock, volatile: true });
+    else retrievedKept.length = 0;
   }
 
   stats.trimmedCount = trimmedCount;

@@ -6,10 +6,7 @@ import { state, apiConfig, PROVIDERS } from '../../state.js';
 import { iconBtn } from '../../components.js';
 import { icon } from '../../icons.js';
 import { t } from '../../../../shared/i18n.js';
-import { hooks } from './session.js';
-
-/** Files staged in the input bar, sent with the next message. An object, so that every module sees a reassignment. */
-export const pending = { list: [] };
+import { addAttachment, isDeleted, rerender } from './session.js';
 
 export const attachFilters = () => [
   { name: t('chat.filterImagesText'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py', 'pdf'] },
@@ -20,41 +17,58 @@ export const attachFilters = () => [
  * Attachments the model can't read are sent as a filename mention only — say
  * so. A PDF is readable when the conversation's provider takes PDF input.
  */
-export function warnUnreadableAttachment(attachment) {
+export function warnUnreadableAttachment(attachment, chat = state.currentChat) {
   if (attachment?.kind !== 'file') return;
-  const provider = apiConfig(state.currentChat?.metadata?.model).provider;
+  const provider = apiConfig(chat?.metadata?.model).provider;
   if (attachment.mime === 'application/pdf' && PROVIDERS[provider]?.pdfInput) return;
   toast(t('chat.unreadableAttachment', { name: attachment.name }));
 }
 
 export async function attachFiles() {
+  const chat = state.currentChat;
+  if (!chat) return;
   const files = await window.tavern.dialog.openFile({ multi: true, filters: attachFilters() });
   let staged = 0;
   for (const path of files) {
+    if (isDeleted(chat.file)) break;
     try {
       const attachment = await window.tavern.files.importUpload(path);
-      pending.list.push(attachment);
-      warnUnreadableAttachment(attachment);
+      if (isDeleted(chat.file)) break;
+      addAttachment(chat.file, attachment);
+      warnUnreadableAttachment(attachment, chat);
       staged++;
     } catch (err) {
       toast(t('chat.couldNotAttachFile', { msg: err.message }), 'error');
     }
   }
-  if (staged) hooks.renderChat();
+  if (staged) rerender(chat);
 }
 
 /** Stage a File object (paste / browser-style drop) by reading it as a data URL. */
-export async function stageFileObject(file) {
-  const dataURL = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error(t('chat.couldNotReadFile')));
-    reader.readAsDataURL(file);
-  });
+export async function stageFileObject(file, chat = state.currentChat) {
+  if (!chat || isDeleted(chat.file)) return false;
+  let dataURL;
   try {
-    pending.list.push(await window.tavern.files.saveUpload(file.name || 'pasted.png', dataURL));
+    dataURL = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error(t('chat.couldNotReadFile')));
+      reader.readAsDataURL(file);
+    });
   } catch (err) {
     toast(t('chat.couldNotAttach', { name: file.name || 'file', msg: err.message }), 'error');
+    return false;
+  }
+  if (isDeleted(chat.file)) return false;
+  try {
+    const attachment = await window.tavern.files.saveUpload(file.name || 'pasted.png', dataURL);
+    if (isDeleted(chat.file)) return false;
+    addAttachment(chat.file, attachment);
+    warnUnreadableAttachment(attachment, chat);
+    return true;
+  } catch (err) {
+    toast(t('chat.couldNotAttach', { name: file.name || 'file', msg: err.message }), 'error');
+    return false;
   }
 }
 

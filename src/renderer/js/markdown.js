@@ -39,15 +39,18 @@ function renderInline(text) {
   );
 
   // Bare-URL autolink
-  out = out.replace(/(^|[\s(])(https?:\/\/[^\s\x00]+)/g, (m, pre, url) => {
-    // A URL ends at any escaped <, >, or quote
-    for (const stop of ['&lt;', '&gt;', '&quot;', '&#39;']) {
-      const i = url.indexOf(stop);
-      if (i !== -1) url = url.slice(0, i);
+  out = out.replace(/(^|[\s(])(https?:\/\/[^\s\x00]+)/g, (m, pre, rawUrl) => {
+    // A URL ends at any escaped <, > or literal quote; keep everything from
+    // the earliest stop character onward as trailing text.
+    let stopAt = rawUrl.length;
+    for (const stop of ['&lt;', '&gt;', '"', "'"]) {
+      const i = rawUrl.indexOf(stop);
+      if (i !== -1 && i < stopAt) stopAt = i;
     }
-    let trail = '';
+    let url = rawUrl.slice(0, stopAt);
+    let trail = rawUrl.slice(stopAt);
     const stripped = url.replace(/[.,;:!?]+$/, '');
-    trail = url.slice(stripped.length);
+    trail = url.slice(stripped.length) + trail;
     url = stripped;
     if (url.endsWith(')') && !url.includes('(')) {
       url = url.slice(0, -1);
@@ -70,8 +73,9 @@ function renderInline(text) {
   // word edges, so snake_case names are left alone.
   out = out.replace(/\*(?![\s*])([^*\n]+?)(?<![\s*])\*/g, "<em class='md-action'>$1</em>");
   out = out.replace(/(?<!\w)_(?![\s_])([^_\n]+?)(?<!\s)_(?!\w)/g, "<em class='md-action'>$1</em>");
-  // Plain quoted text = dialogue (single-quoted attrs so this regex can't match them)
-  out = out.replace(/"([^"\n]*[^"\s][^"\n]*)"/g, '<span class=\'md-quote\'>"$1"</span>');
+  // Plain quoted text = dialogue (single-quoted attrs so this regex can't match them).
+  // Linear scan + whitespace check avoids quadratic backtracking on unclosed quotes.
+  out = out.replace(/"([^"\n]+)"/g, (m, inner) => (/\S/.test(inner) ? `<span class='md-quote'>"${inner}"</span>` : m));
   // CJK dialogue quoting: 「…」/『…』 (Japanese) and “…” (Chinese/curly)
   out = out.replace(/「[^」\n]+」|『[^』\n]+』|“[^”\n]+”/g, "<span class='md-quote'>$&</span>");
 
