@@ -13,6 +13,7 @@
 //   id.
 
 import { app, ipcMain, dialog, BrowserWindow, shell, nativeTheme } from 'electron';
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import * as storage from './storage.js';
@@ -24,6 +25,7 @@ import * as memory from './memory.js';
 import * as cliAgents from './cliAgents.js';
 import { t, setLocale } from '../shared/i18n.js';
 import { ASSISTANT_NAME } from '../shared/assistant.js';
+import { sanitizeFilename } from '../shared/filenames.js';
 
 // ----------------------------------------------------------------- helpers
 
@@ -72,20 +74,40 @@ export function applyNativeTheme(theme) {
 }
 
 // Paths the user actually picked (file dialogs, drag-and-drop via webUtils).
-// Handlers that read renderer-supplied paths only accept minted ones, so a
-// compromised renderer can't turn an import channel into arbitrary file reads.
-const mintedPaths = new Set();
+// Files and folders are kept in separate exact-match sets: picking a folder
+// for data-folder import must never grant file-import handlers access to
+// arbitrary descendants inside that tree.
+const mintedFiles = new Set();
+const mintedDirs = new Set();
 
-function mintPath(p) {
-  if (typeof p === 'string' && p) mintedPaths.add(path.resolve(p));
+function mintFile(p) {
+  if (typeof p === 'string' && p) mintedFiles.add(path.resolve(p));
 }
 
-function assertMinted(p) {
+function mintDir(p) {
+  if (typeof p === 'string' && p) mintedDirs.add(path.resolve(p));
+}
+
+function assertMintedFile(p) {
   const resolved = path.resolve(String(p));
-  for (const minted of mintedPaths) {
-    if (resolved === minted || resolved.startsWith(minted + path.sep)) return resolved;
-  }
+  if (mintedFiles.has(resolved)) return resolved;
   throw new Error(t('errors.pathNotMinted'));
+}
+
+function assertMintedDir(p) {
+  const resolved = path.resolve(String(p));
+  if (mintedDirs.has(resolved)) return resolved;
+  throw new Error(t('errors.pathNotMinted'));
+}
+
+function showSaveDialog(options) {
+  const win = mainWindow();
+  return win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options);
+}
+
+function showOpenDialog(options) {
+  const win = mainWindow();
+  return win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options);
 }
 
 // Requests to a model that are under way, so that llm:stop can end one.
@@ -172,11 +194,11 @@ function registerChats() {
     return deleted;
   }));
   ipcMain.handle('chats:search', wrap((query) => storage.searchChats(query, ASSISTANT_NAME)));
-  ipcMain.handle('chats:import', wrap((sourcePath) => storage.importChatJSONL(ASSISTANT_NAME, assertMinted(sourcePath))));
+  ipcMain.handle('chats:import', wrap((sourcePath) => storage.importChatJSONL(ASSISTANT_NAME, assertMintedFile(sourcePath))));
   ipcMain.handle('chats:export', wrap(async (file, format) => {
     const ext = format === 'markdown' ? 'md' : 'jsonl';
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), {
-      defaultPath: file.replace(/\.jsonl$/i, `.${ext}`),
+    const { canceled, filePath } = await showSaveDialog({
+      defaultPath: path.basename(String(file)).replace(/\.jsonl$/i, `.${ext}`),
       filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
     });
     if (canceled || !filePath) return false;
@@ -191,10 +213,10 @@ function registerPresets() {
   ipcMain.handle('presets:list', wrap(() => storage.listPresets()));
   ipcMain.handle('presets:save', wrap((preset) => storage.savePreset(preset)));
   ipcMain.handle('presets:delete', wrap((name) => storage.deletePreset(name)));
-  ipcMain.handle('presets:import', wrap((filePath) => storage.importPreset(assertMinted(filePath))));
+  ipcMain.handle('presets:import', wrap((filePath) => storage.importPreset(assertMintedFile(filePath))));
   ipcMain.handle('presets:export', wrap(async (name) => {
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), {
-      defaultPath: `${name}.json`,
+    const { canceled, filePath } = await showSaveDialog({
+      defaultPath: `${sanitizeFilename(String(name))}.json`,
       filters: [{ name: 'JSON', extensions: ['json'] }],
     });
     if (canceled || !filePath) return false;
@@ -204,7 +226,7 @@ function registerPresets() {
 
 // Uploads: what the user attached to a message, and images a model made
 function registerUploads() {
-  ipcMain.handle('files:importUpload', wrap((sourcePath) => storage.importUpload(assertMinted(sourcePath))));
+  ipcMain.handle('files:importUpload', wrap((sourcePath) => storage.importUpload(assertMintedFile(sourcePath))));
   ipcMain.handle('files:saveUpload', wrap((name, dataURL) => storage.saveUploadData(name, dataURL)));
   ipcMain.handle('files:readUpload', wrap((file) => storage.readUploadData(file)));
   // Save an upload somewhere the user picks. The destination always comes
@@ -212,7 +234,7 @@ function registerUploads() {
   // compromised one write anywhere on disk.
   ipcMain.handle('files:exportUpload', wrap(async (file) => {
     const ext = path.extname(file);
-    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow(), {
+    const { canceled, filePath } = await showSaveDialog({
       defaultPath: path.join(app.getPath('downloads'), path.basename(file)),
       filters: ext ? [{ name: ext.slice(1).toUpperCase(), extensions: [ext.slice(1)] }] : [],
     });
@@ -373,7 +395,7 @@ function registerMemory() {
     const failed = [];
     for (const p of Array.isArray(paths) ? paths : []) {
       try {
-        added.push(memory.addDocument(assertMinted(p)).file);
+        added.push(memory.addDocument(assertMintedFile(p)).file);
       } catch (err) {
         failed.push(err.message ?? String(err));
       }
@@ -388,20 +410,29 @@ function registerMemory() {
 function registerDialogsAndMisc() {
   // Preload mints drag-and-drop paths as it resolves them via webUtils;
   // synthetic File objects have no backing path, so this can't be forged.
-  ipcMain.on('paths:mint', (_event, p) => mintPath(p));
+  // Files and directories go into separate exact-match sets so a dropped
+  // folder can never grant file-import access to files inside it.
+  ipcMain.on('paths:mint', (_event, p) => {
+    if (typeof p !== 'string' || !p) return;
+    try {
+      const st = fs.statSync(p);
+      if (st.isFile()) mintFile(p);
+      else if (st.isDirectory()) mintDir(p);
+    } catch {}
+  });
   ipcMain.handle('dialog:openFile', wrap(async (options) => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), {
+    const { canceled, filePaths } = await showOpenDialog({
       properties: ['openFile', ...(options?.multi ? ['multiSelections'] : [])],
       filters: options?.filters ?? [],
     });
     if (canceled) return [];
-    filePaths.forEach(mintPath);
+    filePaths.forEach(mintFile);
     return filePaths;
   }));
   ipcMain.handle('dialog:openDirectory', wrap(async () => {
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow(), { properties: ['openDirectory'] });
+    const { canceled, filePaths } = await showOpenDialog({ properties: ['openDirectory'] });
     if (canceled) return null;
-    mintPath(filePaths[0]);
+    mintDir(filePaths[0]);
     return filePaths[0];
   }));
   ipcMain.handle('misc:openExternal', wrap((url) => {
@@ -411,7 +442,7 @@ function registerDialogsAndMisc() {
   ipcMain.handle('misc:dataDir', wrap(() => storage.dataDir()));
   ipcMain.handle('misc:appVersion', wrap(() => app.getVersion()));
   ipcMain.handle('misc:importDataFolder', wrap(async (dir) => {
-    const copied = await storage.importDataFolder(assertMinted(dir));
+    const copied = await storage.importDataFolder(assertMintedDir(dir));
     // What came in is recalled from the next message on. Only where recall is
     // on: otherwise there is no index to bring up to date, and none is made.
     if (storage.loadSettings().memory?.enabled) memory.scheduleSync(0);

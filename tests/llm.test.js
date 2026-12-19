@@ -1511,3 +1511,122 @@ test('a prompt Gemini blocks surfaces its reason, though no candidate comes back
     setFetch(null);
   }
 });
+
+test('volatile recall on turn 1 stays out of top-level system prompt for Claude and Gemini', async () => {
+  const params = { max_tokens: 10, temperature: 1, top_p: 1, stream_response: false };
+  const turns = [
+    { role: 'system', content: 'Base system' },
+    { role: 'system', content: 'RECALLED', volatile: true },
+    { role: 'user', content: 'Hello' },
+  ];
+  let captured = null;
+  try {
+    setFetch(async (_url, init) => {
+      captured = JSON.parse(init.body);
+      return new Response(JSON.stringify({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn' }));
+    });
+    await sendMessage(turns, { provider: 'claude', model: 'claude-sonnet-5-5', apiKey: 'k', params });
+    assert.deepEqual(captured.system, [{ type: 'text', text: 'Base system', cache_control: { type: 'ephemeral' } }]);
+    assert.match(captured.messages[0].content[0].text, /RECALLED/);
+
+    setFetch(async (_url, init) => {
+      captured = JSON.parse(init.body);
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] }));
+    });
+    await sendMessage(turns, { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: 'k', params });
+    assert.deepEqual(captured.systemInstruction, { parts: [{ text: 'Base system' }] });
+    assert.match(captured.contents[0].parts[0].text, /RECALLED/);
+  } finally {
+    setFetch(null);
+  }
+});
+
+test('Gemini extractImages skips thought: true draft images, and OpenRouter negative pricing becomes null', async () => {
+  const params = { max_tokens: 10, temperature: 1, top_p: 1, stream_response: false };
+  try {
+    setFetch(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { thought: true, inlineData: { mimeType: 'image/png', data: 'RFJBRlQ=' } },
+                  { inlineData: { mimeType: 'image/png', data: 'RklOQUw=' } },
+                ],
+              },
+              finishReason: 'STOP',
+            },
+          ],
+        })
+      )
+    );
+    const images = [];
+    await sendMessage([{ role: 'user', content: 'draw' }], { provider: 'gemini', model: 'gemini-3-image', apiKey: 'k', params }, null, {
+      onImage: (img) => images.push(img),
+    });
+    assert.deepEqual(images, ['data:image/png;base64,RklOQUw=']);
+
+    setFetch(async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'openrouter/auto', name: 'Auto', pricing: { prompt: '-1', completion: '-1' } },
+            { id: 'openai/gpt-4o', name: 'GPT-4o', pricing: { prompt: '0.0000025', completion: '0.00001' } },
+          ],
+        })
+      )
+    );
+    const models = await listModels({ provider: 'openrouter', apiKey: 'k' });
+    assert.equal(models.find((m) => m.id === 'openrouter/auto').pricing, null);
+    assert.deepEqual(models.find((m) => m.id === 'openai/gpt-4o').pricing, { inPerM: 2.5, outPerM: 10 });
+  } finally {
+    setFetch(null);
+  }
+});
+
+test('non-streaming TimeoutError is not misclassified as malformed JSON, NovelAI empty key throws LLMError, and sseEvents bounds multi-line events', async () => {
+  const params = { max_tokens: 10, temperature: 1, top_p: 1, stream_response: false };
+  try {
+    const timeoutErr = new DOMException('timed out', 'TimeoutError');
+    setFetch(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw timeoutErr;
+      },
+    }));
+    await assert.rejects(
+      sendMessage([{ role: 'user', content: 'hi' }], { provider: 'openai', model: 'gpt-4o', apiKey: 'k', params }),
+      (err) => err === timeoutErr
+    );
+
+    await assert.rejects(
+      testConnection({ provider: 'novelai', apiKey: '' }),
+      (err) => err instanceof LLMError && err.status === 401
+    );
+
+    // Null body yields nothing instead of throwing TypeError
+    const emptyEvents = [];
+    for await (const ev of sseEvents({ body: null })) emptyEvents.push(ev);
+    assert.deepEqual(emptyEvents, []);
+
+    // Repeated multi-line data: lines without a blank line respect maxLineChars
+    const huge = new ReadableStream({
+      start(c) {
+        for (let i = 0; i < 20; i++) c.enqueue(new TextEncoder().encode(`data: ${'x'.repeat(200)}\n`));
+        c.close();
+      },
+    });
+    await assert.rejects(
+      (async () => {
+        for await (const ev of sseEvents({ body: huge }, { maxLineChars: 1024 })) {
+          void ev;
+        }
+      })(),
+      (err) => err instanceof LLMError && err.retryable === false
+    );
+  } finally {
+    setFetch(null);
+  }
+});

@@ -214,3 +214,26 @@ test('signIn: a browser that cannot be opened rejects and leaves nothing listeni
   // Nothing left to cancel
   cancelSignIn();
 });
+
+test('signIn: a stray codeless callback during an active exchange does not abort it', async () => {
+  let releaseExchange;
+  const exchangeGate = new Promise((resolve) => {
+    releaseExchange = resolve;
+  });
+  const fetchImpl = async () => {
+    await exchangeGate;
+    return { ok: true, status: 200, json: async () => ({ key: 'sk-or-late' }) };
+  };
+  const { authURL, result } = await start(null, { fetchImpl });
+  const good = callbackOf(authURL);
+  good.searchParams.set('code', 'c1');
+  good.searchParams.set('state', authURL.searchParams.get('state'));
+  const firstReq = get(good);
+  // Wait briefly so the server enters `exchanging = true`
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const stray = await get(callbackOf(authURL)); // no code
+  assert.equal(stray.status, 400);
+  releaseExchange();
+  assert.equal(await result, 'sk-or-late');
+  assert.equal((await firstReq).status, 200);
+});

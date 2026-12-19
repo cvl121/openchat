@@ -837,3 +837,22 @@ test('retrieved passages are cut to their share of the window and counted before
   assert.ok(none.every((m) => !m.volatile));
   assert.deepEqual(empty.retrievedKept, []);
 });
+
+test('retrieved passages are omitted when continuation trimming drops all user messages', () => {
+  const stats = {};
+  const messages = buildMessages({
+    character: { name: 'Alice' },
+    chatHistory: [
+      { name: 'Bob', is_user: true, mes: 'earlier question' },
+      { name: 'Alice', is_user: false, mes: 'partial '.repeat(600) },
+    ],
+    userName: 'Bob',
+    continuation: true,
+    retrieved: [{ label: 'Document "a.md"', text: 'A' }],
+    contextSize: 600,
+    maxResponseTokens: 100,
+    stats,
+  });
+  assert.ok(messages.every((m) => !m.volatile));
+  assert.deepEqual(stats.retrievedKept, []);
+});

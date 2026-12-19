@@ -19,6 +19,7 @@ import {
   attachmentForAgent,
   claudeCodeArgs,
   codexCliArgs,
+  invocationFor,
   readClaudeCodeLine,
   readCodexCliLine,
   MAX_SYSTEM_ARG_CHARS,
@@ -547,4 +548,79 @@ test('sendMessage: a stopped request is over at once, even when the program does
   // And it is not left running
   await new Promise((resolve) => setTimeout(resolve, 3100));
   assert.deepEqual(signals, ['SIGTERM', 'SIGKILL']);
+});
+
+test('promptFromMessages & invocationFor: volatile system stays inline and leading-dash system routes via stdin', () => {
+  const { system, prompt } = promptFromMessages([
+    { role: 'system', content: 'Base system' },
+    { role: 'system', content: 'Recalled excerpt', volatile: true },
+    { role: 'user', content: 'Question' },
+  ]);
+  assert.equal(system, 'Base system');
+  assert.match(prompt, /\[Note from the app\]\nRecalled excerpt/);
+
+  const inv = invocationFor('claude-code', {
+    messages: [
+      { role: 'system', content: '- Be brief' },
+      { role: 'user', content: 'Hi' },
+    ],
+  });
+  assert.ok(!inv.args.includes('--system-prompt'), 'leading-dash system prompt must not be passed as an option value');
+  assert.match(inv.prompt, /\[Instructions for this conversation\]\n- Be brief/);
+});
+
+test('sendMessage: rejects invalid model names, non-zero exit after partial output, and separates multi-turn text', async () => {
+  await assert.rejects(
+    agents.sendMessage([{ role: 'user', content: 'hi' }], { provider: 'claude-code', model: '--dangerously-skip-permissions' }, () => {}),
+    /invalid model name/
+  );
+
+  // Crash after partial text must reject instead of resolving a truncated reply
+  fakeSpawn((child) => {
+    child.stdout.write(line({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Half' } } }));
+    child.stderr.write('boom');
+    return 1;
+  });
+  await assert.rejects(agents.sendMessage([{ role: 'user', content: 'hi' }], { provider: 'claude-code' }, () => {}), /boom/);
+
+  // Multi-turn Claude Code text blocks (separated by content_block_start) get a blank line between them
+  fakeSpawn((child) => {
+    child.stdout.write(
+      line({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }) +
+        line({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'First.' } } }) +
+        line({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } }) +
+        line({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Second.' } } }) +
+        line({ type: 'result', subtype: 'success', is_error: false, result: 'First.\n\nSecond.' })
+    );
+  });
+  assert.equal(await agents.sendMessage([{ role: 'user', content: 'hi' }], { provider: 'claude-code' }, () => {}), 'First.\n\nSecond.');
+});
+
+test('configure: serialized so concurrent disable cannot be overwritten by an earlier pending confirm', async () => {
+  // Start enabled, dataAccess off
+  await agents.configure({ enabled: true, dataAccess: false }, { confirm: async () => true });
+  let releaseConfirm;
+  const firstConfirm = new Promise((resolve) => {
+    releaseConfirm = resolve;
+  });
+  const asked = [];
+  const enableData = agents.configure(
+    { enabled: true, dataAccess: true },
+    {
+      confirm: async (what) => {
+        asked.push(what);
+        return firstConfirm;
+      },
+    }
+  );
+  // Queue a disable while the first call is waiting on confirm
+  const disable = agents.configure({ enabled: false }, { confirm: async () => true });
+  releaseConfirm(true);
+  await enableData;
+  const finalState = await disable;
+  assert.deepEqual(finalState, { enabled: false, dataAccess: false });
+  assert.deepEqual(loadSettings().cliAgents, { enabled: false, dataAccess: false });
+  assert.deepEqual(asked, ['dataAccess']);
+  // Restore enabled: true for any trailing cleanup
+  await agents.configure({ enabled: true, dataAccess: false }, { confirm: async () => true });
 });

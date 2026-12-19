@@ -22,7 +22,7 @@ let dict = en;
  * (navigator.language / app.getLocale()) onto a supported locale.
  */
 export function resolveLocale(setting, systemTag = '') {
-  if (setting && setting !== 'system' && LOCALES[setting]) return setting;
+  if (setting && setting !== 'system' && Object.hasOwn(LOCALES, setting)) return setting;
   const tag = String(systemTag).toLowerCase();
   if (tag.startsWith('es')) return 'es';
   if (tag.startsWith('zh')) return 'zh-CN';
@@ -31,7 +31,7 @@ export function resolveLocale(setting, systemTag = '') {
 }
 
 export function setLocale(code) {
-  current = LOCALES[code] ? code : 'en';
+  current = Object.hasOwn(LOCALES, code) ? code : 'en';
   dict = LOCALES[current];
 }
 
@@ -40,12 +40,9 @@ export function currentLocale() {
 }
 
 export function t(key, params) {
-  let s = dict[key] ?? en[key] ?? key;
-  if (params) {
-    // Function replacer: a plain replacement string would have its `$&`, `$'`
-    // and `$$` sequences interpreted, mangling names like "Ca$$h" or error
-    // text that happens to contain them.
-    for (const [k, v] of Object.entries(params)) s = s.replaceAll(`{${k}}`, () => String(v));
-  }
-  return s;
+  const s = Object.hasOwn(dict, key) ? dict[key] : Object.hasOwn(en, key) ? en[key] : key;
+  if (!params) return s;
+  // Single pass: values are inserted literally without re-scanning them for
+  // other placeholders (or interpreting `$` replacement sequences).
+  return s.replace(/\{(\w+)\}/g, (match, k) => (Object.hasOwn(params, k) ? String(params[k]) : match));
 }

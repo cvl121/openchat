@@ -55,7 +55,7 @@ export function initStorage(dataDir, secrets = {}) {
  */
 export function migrateLegacyNames() {
   for (const file of fs.readdirSync(presetsDir())) {
-    if (!file.endsWith('.json')) continue;
+    if (!file.toLowerCase().endsWith('.json')) continue;
     const wanted = `${sanitizeFilename(file.slice(0, -'.json'.length))}.json`;
     if (wanted === file) continue;
     try {
@@ -96,8 +96,9 @@ function uploadKind(ext) {
 
 function storeUpload(name, buffer) {
   if (buffer.length > MAX_UPLOAD_BYTES) throw new Error(t('errors.fileTooLarge'));
-  const ext = (path.extname(name).slice(1) || 'bin').toLowerCase();
-  const base = sanitizeFilename(path.basename(name, path.extname(name))).slice(0, 60) || 'file';
+  const rawExt = path.extname(name);
+  const ext = (rawExt.slice(1).toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin').slice(0, 16);
+  const base = sanitizeFilename(path.basename(name, rawExt)).slice(0, 60) || 'file';
   const file = `${base}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
   writeFileAtomic(safeChild(uploadsDir(), file), buffer);
   return {
@@ -158,10 +159,10 @@ function presetsDir() {
 export function listPresets() {
   const out = [{ name: 'Default', generationParams: { ...DEFAULT_GENERATION_PARAMS } }];
   for (const file of fs.readdirSync(presetsDir())) {
-    if (!file.endsWith('.json')) continue;
+    if (!file.toLowerCase().endsWith('.json')) continue;
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(presetsDir(), file), 'utf8'));
-      const name = raw.name ?? file.replace(/\.json$/, '');
+      const name = raw.name ?? file.replace(/\.json$/i, '');
       if (name === 'Default') continue;
       out.push({
         name,
@@ -173,16 +174,33 @@ export function listPresets() {
 }
 
 export function savePreset(preset) {
-  if (preset.name === 'Default') throw new Error(t('errors.defaultPresetReadonly'));
+  const safeName = sanitizeFilename(preset.name);
+  if (preset.name === 'Default' || safeName === 'Default') throw new Error(t('errors.defaultPresetReadonly'));
   writeFileAtomic(
-    safeChild(presetsDir(), `${sanitizeFilename(preset.name)}.json`),
+    safeChild(presetsDir(), `${safeName}.json`),
     JSON.stringify(preset, null, 2)
   );
   return true;
 }
 
 export async function deletePreset(name) {
-  await removeFile(safeChild(presetsDir(), `${sanitizeFilename(name)}.json`));
+  const dir = presetsDir();
+  const direct = safeChild(dir, `${sanitizeFilename(name)}.json`);
+  if (fs.existsSync(direct)) {
+    await removeFile(direct);
+    return true;
+  }
+  // An imported preset file may not be named after raw.name — find it by content.
+  for (const file of fs.readdirSync(dir)) {
+    if (!file.toLowerCase().endsWith('.json')) continue;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+      if (raw?.name === name) {
+        await removeFile(safeChild(dir, file));
+        return true;
+      }
+    } catch {}
+  }
   return true;
 }
 

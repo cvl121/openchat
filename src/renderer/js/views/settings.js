@@ -334,47 +334,52 @@ function renderAPI() {
     })
   );
 
-  const provider = PROVIDERS[s.activeAPI];
+  const providerId = s.activeAPI;
+  const provider = PROVIDERS[providerId];
   // A command-line agent has no key and no address: the user signs in with the program itself
-  if (isCliAgent(s.activeAPI)) {
+  if (isCliAgent(providerId)) {
     root.append(...agentRows(s), connectionTestRow());
     return root;
   }
   let keySettled = () => {}; // assigned once the model picker exists below
   // Once typing settles, the model list refreshes in place
-  root.append(apiKeyRow(s, s.activeAPI, () => keySettled()));
+  root.append(apiKeyRow(s, providerId, () => keySettled()));
 
   // Model picker — the list loads automatically once a key is present
   let listedModels = []; // last fetched list, to cache the picked model's context
   const rememberPicked = () => {
-    const picked = listedModels.find((m) => m.id === (s.models?.[s.activeAPI] ?? '').trim());
+    const picked = listedModels.find((m) => m.id === (s.models?.[providerId] ?? '').trim());
     if (picked) {
-      rememberModelContext(s.activeAPI, picked.id, picked.context ?? 0);
-      if (picked.pricing) rememberModelPricing(s.activeAPI, picked.id, picked.pricing);
+      rememberModelContext(providerId, picked.id, picked.context ?? 0);
+      if (picked.pricing) rememberModelPricing(providerId, picked.id, picked.pricing);
     }
   };
   const modelCombo = combobox({
-    value: s.models?.[s.activeAPI] || provider.defaultModel,
+    value: s.models?.[providerId] || provider.defaultModel,
     placeholder: t('settings.modelID'),
     emptyText: t('chat.noMatchingModels'),
     onChange: (v) => {
       s.models = s.models ?? {};
-      s.models[s.activeAPI] = v.trim();
+      s.models[providerId] = v.trim();
       scheduleSettingsSave();
       rememberPicked();
     },
   });
   const refreshBtn = el('button', { class: 'btn' }, t('settings.refreshList'));
   const modelHint = el('div', { class: 'hint' }, '');
+  let mainLoadSeq = 0;
   const loadMainModels = async (force) => {
+    const seq = ++mainLoadSeq;
     try {
-      const models = await fetchModels(apiConfig(), { force });
+      const models = await fetchModels(apiConfig({ provider: providerId, model: s.models?.[providerId] || provider.defaultModel }), { force });
+      if (seq !== mainLoadSeq || s.activeAPI !== providerId || !root.isConnected) return;
       listedModels = models;
       modelCombo.setItems(comboItems(models));
       rememberPicked();
       modelHint.textContent = t('settings.modelsAvailable', { count: models.length });
       modelHint.style.color = '';
     } catch (err) {
+      if (seq !== mainLoadSeq || s.activeAPI !== providerId || !root.isConnected) return;
       modelHint.textContent = t('chat.couldNotLoadModels', { msg: err.message });
       modelHint.style.color = 'var(--danger)';
     }
@@ -387,18 +392,22 @@ function renderAPI() {
     refreshBtn.textContent = t('settings.refreshList');
   });
   const syncModelsToKey = () => {
-    if (s.apiKeys[s.activeAPI]) {
+    if (s.activeAPI !== providerId) return;
+    if (s.apiKeys[providerId]) {
       modelHint.textContent = t('settings.loadingModels');
       modelHint.style.color = '';
       loadMainModels(false);
     } else {
+      mainLoadSeq++;
       modelHint.textContent = t('settings.enterKeyForModels');
       modelHint.style.color = '';
       modelCombo.setItems([]);
     }
   };
   syncModelsToKey();
-  keySettled = debounce(syncModelsToKey, 600);
+  keySettled = debounce(() => {
+    if (root.isConnected) syncModelsToKey();
+  }, 600);
   modelCombo.input.id = fieldId();
   root.append(
     el('div', { class: 'form-row' },
@@ -552,13 +561,16 @@ function renderImageSetup(root, s) {
     apiKey: s.apiKeys[imageProvider] ?? '',
     baseURL: s.baseURLs?.[imageProvider] ?? '',
   });
+  let imageLoadSeq = 0;
   const loadImageModels = () => {
+    const seq = ++imageLoadSeq;
     if (info.requiresKey && !s.apiKeys[imageProvider]) {
       modelCombo.setItems([]);
       return;
     }
     fetchModels(imageConfig())
       .then((models) => {
+        if (seq !== imageLoadSeq || !root.isConnected) return;
         const imageModels = models.filter((m) => m.imageOutput);
         modelCombo.setItems(comboItems(imageModels.length ? imageModels : models));
         imageModelIds = imageModels.map((m) => m.id);
@@ -577,7 +589,9 @@ function renderImageSetup(root, s) {
   let refreshBalance = () => {};
   if (imageProvider === 'novelai') {
     const balance = el('span', { class: 'hint' });
+    let balanceSeq = 0;
     refreshBalance = () => {
+      const seq = ++balanceSeq;
       balance.style.color = '';
       if (!s.apiKeys.novelai) {
         balance.textContent = '';
@@ -587,11 +601,13 @@ function renderImageSetup(root, s) {
       window.tavern.llm
         .credits(imageConfig())
         .then((c) => {
+          if (seq !== balanceSeq || !root.isConnected) return;
           if (!c) return;
           balance.textContent = t('settings.anlasBalance', { anlas: c.remaining.toLocaleString() });
           if (c.remaining < 20) balance.style.color = 'var(--danger)';
         })
         .catch((err) => {
+          if (seq !== balanceSeq || !root.isConnected) return;
           balance.textContent = t('settings.balanceFailed', { msg: err.message });
           balance.style.color = 'var(--danger)';
         });
@@ -601,6 +617,7 @@ function renderImageSetup(root, s) {
     root.append(renderNovelAIOptions(s));
   }
   keySettled = debounce(() => {
+    if (!root.isConnected) return;
     loadImageModels();
     refreshBalance();
   }, 600);
@@ -802,7 +819,9 @@ function renderAppearance() {
       get: () => s.theme,
       set: (v) => {
         s.theme = v;
-        scheduleSettingsSave();
+        // Save immediately so main updates nativeTheme.themeSource without a
+        // 500ms stale matchMedia flash when switching back to 'system'.
+        saveSettingsNow().then(() => cb.applyAppearance?.());
         cb.applyAppearance?.();
       },
     }),
@@ -1222,14 +1241,19 @@ function renderMemory() {
         });
   };
   const refreshStatus = () => window.tavern.memory.status().then(showStatus).catch(() => {});
-  // Bring the index up to date, showing progress and then the new numbers
+  // Bring the index up to date, showing progress and then the new numbers.
+  // Resolves to true on success, false on error.
   const catchUp = (work) => {
     statusLine.textContent = t('settings.memoryIndexing');
     return work()
-      .then(showStatus)
+      .then((status) => {
+        showStatus(status);
+        return true;
+      })
       .catch((err) => {
         toast(err.message, 'error');
         refreshStatus();
+        return false;
       });
   };
 
@@ -1332,11 +1356,17 @@ function renderMemory() {
     el('p', { class: 'hint', style: { marginBottom: '10px' } }, t('settings.memoryRebuildHint')),
     el('button', {
       class: 'btn',
-      onclick: () =>
-        catchUp(() => window.tavern.memory.rebuild()).then(() => {
-          toast(t('settings.memoryRebuilt'), 'ok');
+      onclick: async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          const ok = await catchUp(() => window.tavern.memory.rebuild());
+          if (ok) toast(t('settings.memoryRebuilt'), 'ok');
           renderDocuments();
-        }),
+        } finally {
+          btn.disabled = false;
+        }
+      },
     }, t('settings.memoryRebuild'))
   );
 

@@ -367,3 +367,59 @@ test('documents and conversations with a name the sanitizer would change can be 
   forgetChat('odd: name?.jsonl');
   assert.equal(status().conversations, before - 1);
 });
+
+test('addDocument: dotfile documents are normalized so listDocuments and syncIndex keep them', async () => {
+  const src = path.join(tmp, '.eslintrc.json');
+  fs.writeFileSync(src, '{"rules": {"no-alert": "error", "custom": "zephyr-rule"}}');
+  const { file } = addDocument(src);
+  assert.ok(!file.startsWith('.'), `expected normalized name, got ${file}`);
+  assert.ok(listDocuments().some((d) => d.file === file));
+  await syncIndex();
+  assert.ok(search({ query: 'zephyr-rule', conversations: false, documents: true }).some((h) => h.ref === file));
+  await removeDocument(file);
+});
+
+test('indexChat: incremental append fills sources.title when the chat was indexed while empty', async () => {
+  const chat = createChat(ASSISTANT_NAME, 'User');
+  await syncIndex(); // indexed with empty messages and no title
+  await appendMessage(ASSISTANT_NAME, chat.file, user('Where is the astrolabe blueprint stored?'));
+  await appendMessage(ASSISTANT_NAME, chat.file, reply('The astrolabe blueprint is in locker nine.'));
+  const hits = await recall({ query: 'astrolabe blueprint locker nine' });
+  const hit = hits.find((h) => h.ref === chat.file);
+  assert.ok(hit, 'should recall the incrementally appended chat');
+  assert.ok(hit.title.includes('astrolabe blueprint'), `expected title from first user message, got "${hit.title}"`);
+});
+
+test('search: multi-chunk reply does not splice unrelated results when replacing its user prompt', async () => {
+  const other = await conversation([
+    user('Tell me about verdigris patina.'),
+    reply('Verdigris patina forms on weathered bronze and copper.'),
+  ]);
+  // A user prompt + a multi-chunk (>1200 char) reply mentioning the same rare terms
+  const longReply =
+    `Verdigris patina notes part one: ${'filler '.repeat(210)}\n\n` +
+    'Verdigris patina notes part two: bronze and copper carbonate layers.';
+  const multi = await conversation([
+    user('Explain verdigris patina on bronze and copper.'),
+    reply(longReply),
+  ]);
+  await syncIndex();
+  const hits = search({ query: 'verdigris patina bronze copper', limit: 6 });
+  assert.ok(hits.some((h) => h.ref === multi), 'multi-chunk conversation should appear');
+  assert.ok(hits.some((h) => h.ref === other), 'unrelated conversation must not be spliced out');
+});
+
+test('search: disabled source kind does not distort IDF or small-index threshold for the enabled kind', async () => {
+  // The suite already has >60 chat conversations mentioning "planning" and "review".
+  // Add one document mentioning those words and search documents only: with chats
+  // excluded from corpus stats, the document index is small and matches cleanly.
+  const src = path.join(tmp, 'doc-only-check.md');
+  fs.writeFileSync(src, 'Quarterly planning review for the chrysalis observatory.');
+  const { file } = addDocument(src);
+  try {
+    const hits = search({ query: 'planning review chrysalis', conversations: false, documents: true });
+    assert.ok(hits.some((h) => h.ref === file), 'document hit should pass relevance gate when conversations are disabled');
+  } finally {
+    await removeDocument(file);
+  }
+});

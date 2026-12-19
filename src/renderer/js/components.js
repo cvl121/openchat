@@ -8,60 +8,6 @@ import { t } from '../../shared/i18n.js';
 let fieldSeq = 0;
 export const fieldId = () => `field-${++fieldSeq}`;
 
-/** Avatar image with fallback to colored initials. */
-export function avatar(url, name, size = 36) {
-  if (url) {
-    const img = el('img', {
-      class: 'avatar',
-      src: url,
-      width: size,
-      height: size,
-      alt: name ?? '',
-      // The src is often the full multi-MB character PNG; a big library
-      // would otherwise fetch and decode every card the moment a grid renders
-      loading: 'lazy',
-      decoding: 'async',
-    });
-    img.addEventListener('error', () => img.replaceWith(initialsAvatar(name, size)));
-    img.addEventListener('load', () => {
-      // Characters created without a picture carry a 1×1 placeholder PNG —
-      // show a neutral silhouette instead of a blank circle
-      if (img.naturalWidth < 8) img.replaceWith(placeholderAvatar(size));
-    });
-    return img;
-  }
-  return initialsAvatar(name, size);
-}
-
-/** Greyed-out person silhouette for characters with no real image. */
-function placeholderAvatar(size) {
-  const div = el('div', {
-    class: 'avatar-placeholder',
-    style: { width: `${size}px`, height: `${size}px` },
-  });
-  div.innerHTML =
-    '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">' +
-    '<path d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z"/></svg>';
-  return div;
-}
-
-function initialsAvatar(name, size) {
-  const initials = (name ?? '?')
-    .split(/\s+/)
-    .map((w) => w[0])
-    .slice(0, 2)
-    .join('')
-    .toUpperCase();
-  return el(
-    'div',
-    {
-      class: 'avatar-fallback',
-      style: { width: `${size}px`, height: `${size}px`, fontSize: `${Math.round(size * 0.38)}px` },
-    },
-    initials
-  );
-}
-
 /** Labeled slider + numeric input bound to a getter/setter. */
 export function sliderRow(label, { min, max, step, get, set, hint, softMax = false }) {
   // softMax: the slider tops out at `max` but the number input accepts
@@ -188,6 +134,8 @@ export function combobox({ value = '', placeholder = '', emptyText = '', onChang
     'aria-autocomplete': 'list',
   });
   const menu = el('div', { class: 'combo-menu', id: menuId, role: 'listbox', hidden: true });
+  // Keep focus on the input when clicking/dragging the menu scrollbar or padding
+  menu.addEventListener('mousedown', (e) => e.preventDefault());
   const root = el('div', { class: 'combo' }, input, menu);
   let items = [];
   let rows = [];
@@ -266,6 +214,7 @@ export function combobox({ value = '', placeholder = '', emptyText = '', onChang
     renderMenu(input.value);
   });
   input.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open) return openMenu();
@@ -290,6 +239,10 @@ export function combobox({ value = '', placeholder = '', emptyText = '', onChang
     input,
     setItems(list) {
       items = list;
+      if (!items.length) {
+        if (open) close();
+        return;
+      }
       if (open) renderMenu(lastQuery);
       // List arrived while the field was focused (e.g. models finished
       // loading after a click) — open now instead of requiring a re-click

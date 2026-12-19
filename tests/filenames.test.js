@@ -27,6 +27,7 @@ test('sanitizeFilename: prefixes Windows reserved device names', () => {
   for (const name of ['CON', 'con', 'PRN', 'AUX', 'NUL', 'COM1', 'com9', 'LPT1', 'lpt9']) {
     assert.equal(sanitizeFilename(name), `_${name}`);
     assert.equal(sanitizeFilename(`${name}.txt`), `_${name}.txt`); // with an extension
+    assert.equal(sanitizeFilename(`${name} .txt`), `_${name} .txt`); // spaces before dot are still reserved on Win32
   }
   // Near-misses are ordinary names
   assert.equal(sanitizeFilename('console'), 'console');
@@ -34,6 +35,10 @@ test('sanitizeFilename: prefixes Windows reserved device names', () => {
   assert.equal(sanitizeFilename('COM10'), 'COM10');
   assert.equal(sanitizeFilename('nullable'), 'nullable');
   assert.equal(sanitizeFilename('my con'), 'my con');
+});
+
+test('sanitizeFilename: strips ASCII control characters', () => {
+  assert.equal(sanitizeFilename('a\x00b\tc\nd\x1fe'), 'a_b_c_d_e');
 });
 
 test('sanitizeFilename: is idempotent', () => {

@@ -38,11 +38,13 @@ export function initSidebar(cb) {
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       document.body.classList.remove('sidebar-resizing');
       scheduleSettingsSave();
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   });
 }
 
@@ -68,7 +70,12 @@ export function toggleSidebar() {
 function applySidebarCollapsed() {
   const collapsed = !!state.settings?.sidebarCollapsed;
   document.getElementById('app').classList.toggle('sidebar-collapsed', collapsed);
+  const sidebar = document.getElementById('sidebar');
   const btn = document.getElementById('sidebar-toggle');
+  if (sidebar) {
+    if (collapsed && sidebar.contains(document.activeElement)) btn?.focus();
+    sidebar.inert = collapsed;
+  }
   const label = t(collapsed ? 'sidebar.showSidebar' : 'sidebar.hideSidebar', { hint: SHORTCUT_HINT });
   btn.title = label;
   btn.setAttribute('aria-label', label);
@@ -256,9 +263,11 @@ async function exportConversation(file, format) {
   }
 }
 
+let dismissActiveMenu = null;
+
 /** Context menu at viewport point {x, y}; clamped on-screen, closes on Escape. */
 function showMenu({ x, y }, items) {
-  document.querySelector('.ctx-menu')?.remove();
+  dismissActiveMenu?.();
   // x/y, the measured rect and the window size are viewport pixels; left/top
   // apply inside the zoomed body (see uiZoom)
   const zoom = uiZoom();
@@ -281,15 +290,22 @@ function showMenu({ x, y }, items) {
   if (rect.right > window.innerWidth - margin) menu.style.left = `${Math.max(margin, window.innerWidth - rect.width - margin) / zoom}px`;
   if (rect.bottom > window.innerHeight - margin) menu.style.top = `${Math.max(margin, window.innerHeight - rect.height - margin) / zoom}px`;
   const prevFocus = document.activeElement;
-  const dismiss = () => {
+  let dismissed = false;
+  const dismiss = ({ restoreFocus = true } = {}) => {
+    if (dismissed) return;
+    dismissed = true;
+    if (dismissActiveMenu === dismiss) dismissActiveMenu = null;
     menu.remove();
     document.removeEventListener('mousedown', onDown, true);
     document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('blur', onBlur);
     // Hand focus back to the trigger however the menu closed (item click,
     // outside click, Escape) — a following click on a focusable target still
     // moves focus there through the browser's default mousedown behavior
-    if (prevFocus instanceof HTMLElement && document.contains(prevFocus)) prevFocus.focus();
+    if (restoreFocus && prevFocus instanceof HTMLElement && document.contains(prevFocus)) prevFocus.focus();
   };
+  dismissActiveMenu = dismiss;
+  const onBlur = () => dismiss({ restoreFocus: false });
   const onDown = (e) => {
     if (!menu.contains(e.target)) dismiss();
   };
@@ -300,6 +316,8 @@ function showMenu({ x, y }, items) {
       e.preventDefault();
       e.stopPropagation();
       dismiss();
+    } else if (e.key === 'Tab') {
+      dismiss({ restoreFocus: false });
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const delta = e.key === 'ArrowDown' ? 1 : -1;
@@ -311,6 +329,7 @@ function showMenu({ x, y }, items) {
   };
   document.addEventListener('mousedown', onDown, true);
   document.addEventListener('keydown', onKey, true);
+  window.addEventListener('blur', onBlur);
   menu.querySelector('.ctx-menu-item')?.focus();
 }
 

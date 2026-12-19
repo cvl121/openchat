@@ -11,7 +11,7 @@ import {
   devLog,
   isCurrentChatGenerating,
   knownModelContext,
-  runForChat,
+  runFor,
   state,
 } from '../../state.js';
 import { completeFor, oneShotParams } from './oneShot.js';
@@ -65,12 +65,9 @@ export async function maybeAutoTitle(run) {
       .replace(/^["'“]+|["'”]+$/g, '');
     if (!text) return;
     if (isDeleted(run.file)) return;
-    // Reopened while the title was being written: the conversation on screen
-    // is then a fresh object from disk, and a manual rename made since landed
-    // on IT — the run's own copy would still show the placeholder.
-    const live = isCurrentConversation(run.file) ? state.currentChat : chat;
-    if (live.metadata.title && live.metadata.title !== placeholder) return; // renamed mid-flight
-    await renameConversation(chat.file, truncateChars(text, 64));
+    // Check against the authoritative copy (including an off-screen manual
+    // rename persisted to disk while the title request was in flight).
+    await renameConversation(chat.file, truncateChars(text, 64), { onlyIfTitle: placeholder });
   } catch (err) {
     if (err.cancelled) return; // its conversation was deleted
     devLog('INFO', `auto-title skipped: ${err.message}`); // placeholder title remains
@@ -102,10 +99,11 @@ export async function maybeCompressChat(chat) {
   const cfg = state.settings.chatCompression;
   if (!cfg?.enabled || compressing || !chat) return;
   if (isDeleted(chat.file)) return;
-  if (runForChat(chat)) return; // never race the chat's own generation
+  if (runFor(chat.file)) return; // never race the chat's own generation
   const threshold = Math.max(20, cfg.afterMessages ?? 60);
   const start = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const config = apiConfig(chat.metadata.model);
+  if (PROVIDERS[config.provider].requiresKey && !config.apiKey) return;
   // Message count alone under-triggers on long messages: a handful of big
   // turns can fill a small context and start silently trimming. Also compress
   // once the compressible backlog outgrows half the model's context window
@@ -158,15 +156,17 @@ export async function maybeCompressChat(chat) {
     devLog('INFO', `compressing ${slice.length}/${end - start} older messages (${overTokenBudget ? `~${backlogTokens}-token backlog > ${Math.round(COMPRESS_CONTEXT_FRACTION * 100)}% of ${contextSize}-token context` : `threshold ${threshold}`})…`);
     const text = (await completeFor(convKey(chat.file), request, config))?.trim();
     if (!text) return;
-    // Deleted while the summary was being written: saving it would bring the
-    // conversation back to life on disk.
-    if (isDeleted(chatRef.file)) return;
-    // If the user reopened this conversation mid-flight, state.currentChat is
-    // a FRESH object loaded from disk — write the summary to the live object,
-    // not the stale chatRef, or the persist would clobber newer messages.
-    const reopened = state.currentChat !== chatRef && isCurrentConversation(chatRef.file);
-    const target = reopened ? state.currentChat : chatRef;
-    if (runForChat(target)) return; // a generation started meanwhile — don't clobber its rewrite
+    // Deleted or generating while the summary was being written: never bring
+    // a deleted chat back or race an active run on the same file.
+    if (isDeleted(chatRef.file) || runFor(chatRef.file)) return;
+    // Resolve the authoritative chat object: if the chat is off-screen, reload
+    // from disk so messages/edits/renames made during compression are kept.
+    let target = isCurrentConversation(chatRef.file) ? state.currentChat : null;
+    if (!target) {
+      target = await window.tavern.chats.load(chatRef.file);
+      if (isDeleted(chatRef.file) || runFor(chatRef.file)) return;
+      if (isCurrentConversation(chatRef.file)) target = state.currentChat;
+    }
     // The summary stands in for messages [0, batchEnd) by index. If anything
     // in the summarized range was deleted, edited or shifted during the call
     // (a count check alone misses a delete that leaves enough messages), the

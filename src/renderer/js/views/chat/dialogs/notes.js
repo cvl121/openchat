@@ -2,7 +2,7 @@
 // with every message of this conversation), and the summary that long
 // conversations are compressed into.
 
-import { el, modal, toast } from '../../../util.js';
+import { confirmDiscard, el, modal, toast } from '../../../util.js';
 import { persistChatMetadata } from '../store.js';
 import { rerender } from '../session.js';
 import { state } from '../../../state.js';
@@ -13,10 +13,12 @@ export function openConversationInstructions() {
   const chat = state.currentChat;
   if (!chat) return;
   const current = chat.metadata.authorsNote ?? { text: '', depth: 4 };
+  const initial = (current.text ?? '').trim();
   const textarea = el('textarea', {
     rows: 5,
     placeholder: t('chat.instructionsPlaceholder'),
   }, current.text ?? '');
+  let saved = false;
   const content = el(
     'div',
     {},
@@ -35,6 +37,7 @@ export function openConversationInstructions() {
           // has no control here: an imported chat keeps its own
           if (text) chat.metadata.authorsNote = { text, depth: current.depth ?? 4 };
           else delete chat.metadata.authorsNote;
+          saved = true;
           await persistChatMetadata(chat); // metadata-only: never rewrites a streaming reply
           overlay.close();
           rerender(chat);
@@ -43,7 +46,10 @@ export function openConversationInstructions() {
       }, t('common.save'))
     )
   );
-  const overlay = modal(content, { width: 540 });
+  const overlay = modal(content, {
+    width: 540,
+    confirmClose: confirmDiscard(() => !saved && textarea.value.trim() !== initial),
+  });
   textarea.focus();
 }
 
@@ -52,7 +58,9 @@ export function openSummaryEditor() {
   const chat = state.currentChat;
   const summary = chat?.metadata?.summary;
   if (!chat || !summary) return;
+  const initial = (summary.text ?? '').trim();
   const textarea = el('textarea', { rows: 12 }, summary.text ?? '');
+  let saved = false;
   const content = el(
     'div',
     {},
@@ -67,6 +75,7 @@ export function openSummaryEditor() {
         class: 'btn btn-danger',
         onclick: async () => {
           delete chat.metadata.summary;
+          saved = true;
           await persistChatMetadata(chat);
           overlay.close();
           rerender(chat);
@@ -81,6 +90,7 @@ export function openSummaryEditor() {
             const text = textarea.value.trim();
             if (text) chat.metadata.summary = { ...summary, text };
             else delete chat.metadata.summary;
+            saved = true;
             await persistChatMetadata(chat);
             overlay.close();
             rerender(chat);
@@ -89,5 +99,9 @@ export function openSummaryEditor() {
         }, t('common.save')))
     )
   );
-  const overlay = modal(content, { width: 620 });
+  const overlay = modal(content, {
+    width: 620,
+    confirmClose: confirmDiscard(() => !saved && textarea.value.trim() !== initial),
+  });
+  textarea.focus();
 }

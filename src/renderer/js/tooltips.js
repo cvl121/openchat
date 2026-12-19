@@ -74,6 +74,10 @@ export function initTooltips() {
     const text = claim(element);
     if (!text) return hide();
     tip.textContent = text;
+    // Reset coordinates before unhiding so measurement isn't constrained by the
+    // previous tooltip's position near the right viewport edge.
+    tip.style.left = '0px';
+    tip.style.top = '0px';
     tip.hidden = false;
     // The UI scale is a zoom on <body>: rectangles come back in window pixels,
     // positions set inside the body are multiplied by the zoom

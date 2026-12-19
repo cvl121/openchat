@@ -30,6 +30,7 @@ import {
   readUploadData,
   deleteChat,
   deletePreset,
+  setCliAgents,
   sanitizeFilename,
   safeChild,
   DEFAULT_SETTINGS,
@@ -876,4 +877,34 @@ test('a write that runs out of room fails, and leaves the file as it was', { ski
   } finally {
     fs.rmSync(room, { recursive: true, force: true });
   }
+});
+
+test('uploads: extension is sanitized so readUploadData always finds the stored file', () => {
+  const saved = saveUploadData('note.txt ', 'data:text/plain;base64,aGk=');
+  assert.equal(saved.file.endsWith('.txt'), true);
+  assert.deepEqual(readUploadData(saved.file), { kind: 'text', text: 'hi' });
+});
+
+test('presets: case-insensitive .JSON listing, mismatched filename deletion, and Default. guard', async () => {
+  const dir = path.join(tmp, 'presets');
+  fs.writeFileSync(path.join(dir, 'UPPER.JSON'), JSON.stringify({ name: 'Upper Preset', generationParams: {} }));
+  fs.writeFileSync(path.join(dir, 'mismatch-file.json'), JSON.stringify({ name: 'Imported Name', generationParams: {} }));
+  const names = listPresets().map((p) => p.name);
+  assert.ok(names.includes('Upper Preset'));
+  assert.ok(names.includes('Imported Name'));
+  await deletePreset('Imported Name');
+  assert.ok(!listPresets().some((p) => p.name === 'Imported Name'));
+  await deletePreset('Upper Preset');
+  assert.throws(() => savePreset({ name: 'Default.', generationParams: {} }));
+});
+
+test('setCliAgents: preserves salvaged apiKeysEncrypted when settings.json on disk is corrupt', () => {
+  const file = path.join(tmp, 'user', 'settings.json');
+  fs.writeFileSync(file, '{"apiKeysEncrypted": "SALVAGED_BLOB", broken');
+  setCliAgents({ enabled: true, dataAccess: false });
+  const written = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(written.apiKeysEncrypted, 'SALVAGED_BLOB');
+  assert.deepEqual(written.cliAgents, { enabled: true, dataAccess: false });
+  // Restore clean switches for any later tests
+  setCliAgents({ enabled: false, dataAccess: false });
 });

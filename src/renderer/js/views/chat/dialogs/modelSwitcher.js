@@ -10,6 +10,7 @@ import { t } from '../../../../../shared/i18n.js';
 /** Quick model switcher on the toolbar model chip. */
 export function openModelSwitcher() {
   const s = state.settings;
+  const active = apiConfig(state.currentChat?.metadata?.model);
   const content = el('div', {}, el('h2', {}, t('chat.model')));
   const results = el('div', { class: 'search-results' });
   // An agent with no model named runs the one it is set to
@@ -19,7 +20,7 @@ export function openModelSwitcher() {
     s.models = s.models ?? {};
     s.models[provider] = model;
     // The fetched list knows the model's max context/pricing — keep both
-    const picked = available.find((m) => m.id === model);
+    const picked = provider === active.provider ? available.find((m) => m.id === model) : null;
     if (picked) {
       rememberModelContext(provider, model, picked.context ?? 0);
       if (picked.pricing) rememberModelPricing(provider, model, picked.pricing);
@@ -46,10 +47,11 @@ export function openModelSwitcher() {
   // Only what can answer now: an agent used earlier is no choice while the agents are off
   const usable = chatProviderIds();
   const recents = (s.recentModels ?? []).filter(
-    (r) => usable.includes(r.provider) && !(r.provider === s.activeAPI && r.model === apiConfig().model)
+    (r) => usable.includes(r.provider) && !(r.provider === active.provider && r.model === active.model)
   );
   const filter = el('input', { type: 'text', placeholder: t('chat.searchModels') });
   let available = [];
+  let loadError = null;
   const renderList = () => {
     clear(results);
     const q = filter.value.trim().toLowerCase();
@@ -59,27 +61,31 @@ export function openModelSwitcher() {
     }
     const matches = available.filter((m) => !q || m.id.toLowerCase().includes(q) || (m.name ?? '').toLowerCase().includes(q));
     if (available.length) {
-      results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.providerModels', { label: PROVIDERS[s.activeAPI].label })));
+      results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.providerModels', { label: PROVIDERS[active.provider].label })));
       for (const m of matches.slice(0, 30)) {
         const parts = [];
         if (m.name && m.name !== m.id) parts.push(m.name);
         if (m.context) parts.push(t('chat.ctxTokens', { count: m.context.toLocaleString() }));
         const price = formatModelPricing(m.pricing);
         if (price) parts.push(price);
-        results.append(row(s.activeAPI, m.id, parts.join(' · ') || undefined));
+        results.append(row(active.provider, m.id, parts.join(' · ') || undefined));
       }
       if (!matches.length) results.append(el('p', { class: 'hint' }, t('chat.noMatchingModels')));
+    } else if (loadError) {
+      results.append(el('p', { class: 'hint', style: { color: 'var(--danger)' } }, t('chat.couldNotLoadModels', { msg: loadError })));
     }
   };
   filter.addEventListener('input', renderList);
   // Session-cached (shared with Settings), so the list is there on reopen
-  fetchModels(apiConfig())
+  fetchModels(active)
     .then((models) => {
       available = models;
+      loadError = null;
       renderList();
     })
     .catch((err) => {
-      results.append(el('p', { class: 'hint', style: { color: 'var(--danger)' } }, t('chat.couldNotLoadModels', { msg: err.message })));
+      loadError = err.message;
+      renderList();
     });
   content.append(
     el('div', { class: 'form-inline' }, filter),

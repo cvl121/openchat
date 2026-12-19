@@ -384,13 +384,23 @@ function splitLines(text) {
   return text.split('\n').filter((line) => line.trim());
 }
 
+function isCorruptError(err) {
+  return err?.errcode === 11 || /database disk image is malformed|corrupt/i.test(err?.message ?? '');
+}
+
 /** Bytes [from, to) of a file. */
 function readRange(full, from, to) {
   const fd = fs.openSync(full, 'r');
   try {
-    const buffer = Buffer.alloc(Math.max(0, to - from));
-    fs.readSync(fd, buffer, 0, buffer.length, from);
-    return buffer;
+    const length = Math.max(0, to - from);
+    const buffer = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = fs.readSync(fd, buffer, offset, length - offset, from + offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    return offset === length ? buffer : buffer.subarray(0, offset);
   } finally {
     fs.closeSync(fd);
   }
@@ -433,9 +443,12 @@ async function indexChat(file, stat) {
         const row = stored.get(known.id, seq);
         return row ? passageText(row).text : '';
       };
+      const firstUser = !known.title ? messages.find((m) => m.role === 'user') : null;
+      const derivedTitle = firstUser ? truncateChars(firstUser.text.replace(/\s+/g, ' ').trim(), 64) : known.title;
       transaction((tx) => {
         insertPassages(tx, known.id, withQuestions(messages, earlier));
-        tx.prepare('UPDATE sources SET size = ?, mtime = ?, tail = ?, next_seq = ? WHERE id = ?').run(
+        tx.prepare('UPDATE sources SET title = ?, size = ?, mtime = ?, tail = ?, next_seq = ? WHERE id = ?').run(
+          derivedTitle,
           known.size + end,
           end === added.length ? stat.mtimeMs : 0, // a partial line remains: look again
           tailOf(Buffer.concat([before, complete])),
@@ -562,7 +575,16 @@ export function syncIndex() {
   }
   syncing = (async () => {
     try {
-      let changed = await runSync();
+      let changed;
+      try {
+        changed = await runSync();
+      } catch (err) {
+        if (!isCorruptError(err)) throw err;
+        // Runtime corruption (e.g. damaged FTS5/leaf page): drop and rebuild once
+        closeMemory();
+        removeDatabaseFiles();
+        changed = await runSync();
+      }
       while (syncAgain) {
         syncAgain = false;
         changed += await runSync();
@@ -640,7 +662,9 @@ function freeDocumentName(name) {
  * library's own: later changes to the original are not followed.
  */
 export function addDocument(sourcePath) {
-  const name = sanitizeFilename(path.basename(sourcePath));
+  // Leading dots are skipped by listFiles() (so .DS_Store / AppleDouble stay
+  // hidden), so normalize dotfile documents like .eslintrc.json before storing.
+  const name = sanitizeFilename(path.basename(sourcePath)).replace(/^\.+/, '_');
   if (!isDocumentFile(name)) throw new Error(t('errors.documentUnsupported', { name }));
   const stat = fs.statSync(sourcePath);
   if (!stat.isFile()) throw new Error(t('errors.documentUnsupported', { name }));
@@ -703,7 +727,14 @@ export async function recall(options, { waitMs = CATCH_UP_MS } = {}) {
   } finally {
     clearTimeout(timer);
   }
-  return search(options);
+  try {
+    return search(options);
+  } catch (err) {
+    if (!isCorruptError(err)) throw err;
+    // Runtime corruption on a leaf/FTS page: rebuild the derived index once
+    await rebuildIndex();
+    return search(options);
+  }
 }
 
 /**
@@ -732,20 +763,25 @@ export function search({ query, conversations = true, documents = true, exclude 
 
   // What the prompt already carries is left out of the counts too. The question
   // itself is among it: counted, it would make every one of its words look like
-  // one the index knows, and a rare one at that.
-  const carried = excluded ? sourceRow(d, 'chat', excluded)?.id : undefined;
+  // one the index knows, and a rare one at that. Both corpus size and term
+  // document frequencies are scoped to the enabled kinds so a disabled kind
+  // cannot distort rarity or the small-index threshold.
+  const kindPlaceholders = kinds.map(() => '?').join(', ');
+  const carried = conversations && excluded ? sourceRow(d, 'chat', excluded)?.id : undefined;
   const isCarried = 'SELECT id FROM chunks WHERE source_id = ? AND seq >= ?';
   const total =
-    d.prepare('SELECT COUNT(*) n FROM chunks').get().n -
+    d.prepare(`SELECT COUNT(*) n FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.kind IN (${kindPlaceholders})`).get(...kinds).n -
     (carried === undefined ? 0 : d.prepare(`SELECT COUNT(*) n FROM (${isCarried})`).get(carried, excludedFrom).n);
   if (!total) return [];
   // Every term goes through the index's own tokenizer (as a quoted MATCH
   // string), so what counts as "the same word" is decided in one place.
   const quoted = (term) => `"${term.replaceAll('"', '""')}"`;
-  const allWith = d.prepare('SELECT COUNT(*) n FROM fts WHERE fts MATCH ?');
+  const allWith = d.prepare(
+    `SELECT COUNT(*) n FROM fts JOIN chunks c ON c.id = fts.rowid JOIN sources s ON s.id = c.source_id WHERE fts MATCH ? AND s.kind IN (${kindPlaceholders})`
+  );
   const carriedWith = d.prepare(`SELECT COUNT(*) n FROM fts WHERE fts MATCH ? AND rowid IN (${isCarried})`);
   const passagesWith = (term) =>
-    allWith.get(quoted(term)).n - (carried === undefined ? 0 : carriedWith.get(quoted(term), carried, excludedFrom).n);
+    allWith.get(quoted(term), ...kinds).n - (carried === undefined ? 0 : carriedWith.get(quoted(term), carried, excludedFrom).n);
   const rarity = (df) => Math.log(1 + (total - df + 0.5) / (df + 0.5));
   const found = new Map(terms.map((term) => [term, passagesWith(term)]));
   const present = terms.filter((term) => found.get(term) > 0);
@@ -816,10 +852,15 @@ export function search({ query, conversations = true, documents = true, exclude 
     if (row.kind === 'chat' && row.role === 'assistant') {
       if (question) context = { role: 'user', text: question };
       // The question on its own adds nothing once its reply is here
-      const asked = taken.get(`${row.source_id}:${row.seq - 1}`);
+      const askedKey = `${row.source_id}:${row.seq - 1}`;
+      const asked = taken.get(askedKey);
       if (asked?.role === 'user') {
-        results.splice(results.indexOf(asked), 1);
-        perSource.set(row.source_id, perSource.get(row.source_id) - 1);
+        taken.delete(askedKey);
+        const idx = results.indexOf(asked);
+        if (idx !== -1) {
+          results.splice(idx, 1);
+          perSource.set(row.source_id, perSource.get(row.source_id) - 1);
+        }
       }
     } else if (row.kind === 'chat') {
       if (taken.get(`${row.source_id}:${row.seq + 1}`)?.role === 'assistant') continue;

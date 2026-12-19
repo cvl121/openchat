@@ -88,6 +88,17 @@ test('t(): parameter values are inserted literally, $ sequences included', () =>
   assert.equal(t('chat.switchedTo', { model: 'A$&B' }), 'Switched to A$&B');
   assert.equal(t('common.exportFailed', { msg: "cost $' and $` here" }), "Export failed: cost $' and $` here");
   assert.equal(t('chat.switchedTo', { model: '$1.25' }), 'Switched to $1.25');
+  // Single-pass substitution: a value containing another placeholder is kept verbatim
+  assert.equal(
+    t('errors.providerError', { label: '{body}', status: 500, body: 'real-body' }),
+    '{body} error (500): real-body'
+  );
+  // Inherited Object.prototype names never resolve as translations or locales
+  assert.equal(t('toString'), 'toString');
+  assert.equal(t('constructor'), 'constructor');
+  assert.equal(resolveLocale('constructor', 'en-US'), 'en');
+  setLocale('toString');
+  assert.equal(currentLocale(), 'en');
 });
 
 test('resolveLocale: explicit setting wins, system tag maps, default en', () => {

@@ -100,11 +100,12 @@ export function isDeleted(file) {
   return deletedChats.has(convKey(file));
 }
 
-/** The conversation is being deleted: remember that, and drop its draft, its notice and its image mode. */
+/** The conversation is being deleted: remember that, and drop its draft, staged attachments, notice and image mode. */
 export function markDeleted(file) {
   const key = convKey(file);
   deletedChats.add(key);
   chatDrafts.delete(key);
+  pendingAttachments.delete(key);
   chatNotices.delete(key);
   imageModes.delete(key);
 }
@@ -112,6 +113,39 @@ export function markDeleted(file) {
 /** The conversation is on disk after all (a failed delete, or a file that came back with an import). */
 export function unmarkDeleted(file) {
   deletedChats.delete(convKey(file));
+}
+
+// Staged attachments, per conversation (mirrors chatDrafts so switching away
+// and back preserves staged files and async attach/drop never leaks across chats).
+export const pendingAttachments = new Map(); // convKey -> Attachment[]
+
+export function attachmentsFor(file) {
+  return file ? (pendingAttachments.get(convKey(file)) ?? []) : [];
+}
+
+export function addAttachment(file, attachment) {
+  if (!file) return;
+  const key = convKey(file);
+  const list = pendingAttachments.get(key) ?? [];
+  list.push(attachment);
+  pendingAttachments.set(key, list);
+}
+
+export function removeAttachment(file, index) {
+  if (!file) return;
+  const key = convKey(file);
+  const list = pendingAttachments.get(key);
+  if (!list) return;
+  list.splice(index, 1);
+  if (!list.length) pendingAttachments.delete(key);
+}
+
+export function takeAttachments(file) {
+  if (!file) return [];
+  const key = convKey(file);
+  const list = pendingAttachments.get(key) ?? [];
+  pendingAttachments.delete(key);
+  return list;
 }
 
 // Image toggle, per conversation: while on, Send routes prompts to the image model

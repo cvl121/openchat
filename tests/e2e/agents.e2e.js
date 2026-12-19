@@ -166,8 +166,9 @@ test('command-line agents: a reply from an installed program, start to finish', 
     const picked = await app.pickPath(picture);
     const stored = await app.evaluate(async (file) => {
       const upload = await window.tavern.files.importUpload(file);
-      const { pending } = await import('./js/views/chat/attachments.js');
-      pending.list.push(upload);
+      const { state } = await import('./js/state.js');
+      const { addAttachment } = await import('./js/views/chat/session.js');
+      addAttachment(state.currentChat.file, upload);
       return upload.file;
     }, picked);
     // The stand-in answers with the last line it was given: here, the line that names the file

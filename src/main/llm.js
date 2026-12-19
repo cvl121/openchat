@@ -135,6 +135,7 @@ export function lookupLiveContext(index, provider, modelId) {
 
 let livePricingIndex = null;
 let livePricingFetchedAt = 0;
+let livePricingFailedAt = 0;
 const LIVE_PRICING_TTL_MS = 6 * 60 * 60 * 1000;
 const LIVE_PRICING_RETRY_MS = 10 * 60 * 1000;
 
@@ -145,15 +146,23 @@ function ensureLivePricing() {
   // that same download; returning at once would price its list from the
   // static table and leave those prices cached in the page.
   if (livePricingFetch) return livePricingFetch;
-  const age = Date.now() - livePricingFetchedAt;
-  if (livePricingIndex ? age < LIVE_PRICING_TTL_MS : age < LIVE_PRICING_RETRY_MS) return Promise.resolve();
-  livePricingFetchedAt = Date.now();
+  const now = Date.now();
+  if (livePricingIndex && now - livePricingFetchedAt < LIVE_PRICING_TTL_MS) return Promise.resolve();
+  if (now - livePricingFailedAt < LIVE_PRICING_RETRY_MS) return Promise.resolve();
   livePricingFetch = (async () => {
     try {
-      const models = await listModels({ provider: 'openrouter', apiKey: '', baseURL: '' });
+      const models = await fetchModelList({ provider: 'openrouter', apiKey: '', baseURL: '' });
       const index = buildLivePricingIndex(models);
-      if (index.size) livePricingIndex = index;
-    } catch {} // offline — static table covers it; retry after the backoff
+      if (index.size) {
+        livePricingIndex = index;
+        livePricingFetchedAt = Date.now();
+      } else {
+        livePricingFailedAt = Date.now();
+      }
+    } catch {
+      // Offline — static table covers it; retry after the short backoff
+      livePricingFailedAt = Date.now();
+    }
     livePricingFetch = null;
   })();
   return livePricingFetch;
@@ -289,7 +298,10 @@ async function fetchJSON(url, { headers = {}, timeoutMs = 15_000, errorFor = nul
  */
 function splitLeadingSystem(messages) {
   let leading = 0;
-  while (leading < messages.length && messages[leading].role === 'system') leading++;
+  // Stop at volatile system blocks (e.g. turn-1 recalled passages): hoisting
+  // them into the top-level system prompt busts prompt caching and elevates
+  // retrieved reference excerpts into system instructions.
+  while (leading < messages.length && messages[leading].role === 'system' && !messages[leading].volatile) leading++;
   return {
     system: messages.slice(0, leading).map((m) => m.content).join('\n\n'),
     rest: messages.slice(leading),
@@ -892,6 +904,7 @@ function extractImages(provider, json) {
     case 'gemini': {
       const parts = json.candidates?.[0]?.content?.parts ?? [];
       return parts
+        .filter((p) => !p.thought)
         .map((p) => p.inlineData ?? p.inline_data)
         .filter((d) => d?.data)
         .map((d) => `data:${d.mimeType ?? d.mime_type ?? 'image/png'};base64,${d.data}`);
@@ -927,6 +940,7 @@ const MAX_SSE_IMAGE_LINE_CHARS = 64 * 1024 * 1024;
  * proof the connection is alive, which is what a stall guard needs to know.
  */
 export async function* sseEvents(response, { onActivity = null, maxLineChars = MAX_SSE_LINE_CHARS } = {}) {
+  if (!response?.body) return;
   const decoder = new TextDecoder();
   // The unterminated tail of the current line, kept as pieces: re-joining and
   // re-scanning one growing string on every chunk is quadratic on a multi-MB
@@ -934,17 +948,26 @@ export async function* sseEvents(response, { onActivity = null, maxLineChars = M
   let pending = [];
   let pendingChars = 0;
   let dataLines = [];
+  let dataChars = 0;
   // Returns the event payload to yield, '[DONE]' sentinel, or null (nothing)
   const flush = () => {
     if (!dataLines.length) return null;
     const data = dataLines.join('\n').trim();
     dataLines = [];
+    dataChars = 0;
     return data || null;
   };
   const handleLine = (raw) => {
     const line = raw.replace(/\r$/, '');
     if (line === '') return flush(); // blank line = end of event
-    if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+    if (line.startsWith('data:')) {
+      const payload = line.slice(5).replace(/^ /, '');
+      dataChars += payload.length + 1;
+      if (dataChars > maxLineChars) {
+        throw new LLMError(`Stream event exceeded ${maxLineChars >> 20} MB without ending`, { status: 0, retryable: false });
+      }
+      dataLines.push(payload);
+    }
     return null;
   };
   for await (const chunk of response.body) {
@@ -1203,7 +1226,7 @@ async function attemptSend(req, config, stream, { onChunk, onImage, onFinishReas
       try {
         json = await response.json();
       } catch (err) {
-        if (err?.name === 'AbortError' || idledOut) throw err;
+        if (!(err instanceof SyntaxError)) throw err;
         // A 200 with an unparseable body is a provider bug, not a transient
         // failure — surface it once instead of retrying the whole request.
         throw new LLMError(
@@ -1246,7 +1269,15 @@ async function attemptSend(req, config, stream, { onChunk, onImage, onFinishReas
       }
       if (json.error) {
         const message = json.error.message ?? (typeof json.error === 'string' ? json.error : 'Stream error');
-        throw new LLMError(message, { body: data });
+        const status = Number.isInteger(json.error?.code) ? json.error.code : 0;
+        const nonRetryableTypes = new Set([
+          'invalid_request_error',
+          'authentication_error',
+          'permission_error',
+          'not_found_error',
+        ]);
+        const retryable = nonRetryableTypes.has(json.error?.type) ? false : null;
+        throw new LLMError(message, { status, body: data, retryable });
       }
       const think = extractReasoningChunk(config.provider, json);
       if (think) onReasoning?.(think);
@@ -1350,6 +1381,15 @@ export function isOpenAIChatModel(id) {
   return !/audio|realtime|transcribe|tts|image|embedding|moderation|instruct|codex|deep-research|-pro(?=-|$)/.test(name);
 }
 
+function parseCatalogPricing(pricing, scale = 1) {
+  if (!pricing) return null;
+  const rawIn = pricing.prompt === undefined || pricing.prompt === null || pricing.prompt === '' ? 0 : parseFloat(pricing.prompt);
+  const rawOut = pricing.completion === undefined || pricing.completion === null || pricing.completion === '' ? 0 : parseFloat(pricing.completion);
+  // Variable-priced router models (e.g. openrouter/auto) send "-1" sentinels
+  if (!Number.isFinite(rawIn) || !Number.isFinite(rawOut) || rawIn < 0 || rawOut < 0) return null;
+  return { inPerM: rawIn * scale, outPerM: rawOut * scale };
+}
+
 /** The provider's live catalog, mapped to listModels' shape. Throws on failure. */
 async function fetchModelList(config, pricingReady) {
   switch (config.provider) {
@@ -1364,12 +1404,7 @@ async function fetchModelList(config, pricingReady) {
           context: m.context_length ?? null,
           imageOutput: (m.architecture?.output_modalities ?? []).includes('image'),
           // OpenRouter reports USD per single token; normalize to per-million
-          pricing: m.pricing
-            ? {
-                inPerM: (parseFloat(m.pricing.prompt) || 0) * 1e6,
-                outPerM: (parseFloat(m.pricing.completion) || 0) * 1e6,
-              }
-            : null,
+          pricing: parseCatalogPricing(m.pricing, 1e6),
         }))
         .sort((a, b) => a.id.localeCompare(b.id));
     }
@@ -1395,12 +1430,7 @@ async function fetchModelList(config, pricingReady) {
           name: m.name ?? m.id,
           context: m.context_length ?? null,
           imageOutput: (m.architecture?.output_modalities ?? []).includes('image'),
-          pricing: m.pricing
-            ? {
-                inPerM: parseFloat(m.pricing.prompt) || 0,
-                outPerM: parseFloat(m.pricing.completion) || 0,
-              }
-            : null,
+          pricing: parseCatalogPricing(m.pricing, 1),
         }))
         .sort((a, b) => a.id.localeCompare(b.id));
     }
@@ -1469,6 +1499,12 @@ export async function testConnection(config) {
     // A real generation would spend Anlas; the account endpoint proves the key
     const started = Date.now();
     const credits = await getCredits(config);
+    if (!credits) {
+      throw new LLMError(t('errors.keyRejected', { label: PROVIDERS.novelai.label, status: 401 }), {
+        status: 401,
+        retryable: false,
+      });
+    }
     return { ok: true, latencyMs: Date.now() - started, sample: `${credits.remaining} Anlas` };
   }
   const messages = [{ role: 'user', content: 'Say "ok" and nothing else.' }];
