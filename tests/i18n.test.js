@@ -26,21 +26,31 @@ test('every locale has exactly the keys of en', () => {
 // prefixes, and the `_one` singular of a key that is itself referenced.
 const DYNAMIC_KEY_PREFIXES = ['onboarding.blurb.', 'settings.size.'];
 
-function sourceText(dir) {
+const ROOT = path.join(path.dirname(url.fileURLToPath(import.meta.url)), '..');
+
+function filesText(dir, pattern, skip) {
   let text = '';
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (entry.name !== 'locales') text += sourceText(full);
-    } else if (/\.(js|cjs)$/.test(entry.name)) {
+      if (!skip.test(entry.name)) text += filesText(full, pattern, skip);
+    } else if (pattern.test(entry.name)) {
       text += fs.readFileSync(full, 'utf8') + '\n';
     }
   }
   return text;
 }
 
+/** Everything that can name a key: the page's modules and the Rust side (whose t!() reads the same dictionaries). */
+function sourceText() {
+  return (
+    filesText(path.join(ROOT, 'src'), /\.js$/, /^locales$/) +
+    filesText(path.join(ROOT, 'src-tauri'), /\.rs$/, /^(target.*|gen|icons)$/)
+  );
+}
+
 test('every key is referenced by the source (no dead translations)', () => {
-  const src = sourceText(path.join(path.dirname(url.fileURLToPath(import.meta.url)), '..', 'src'));
+  const src = sourceText();
   const quoted = (key) => ["'", '"', '`'].some((q) => src.includes(q + key + q));
   const dead = Object.keys(en).filter((key) => {
     if (quoted(key)) return false;
@@ -52,8 +62,9 @@ test('every key is referenced by the source (no dead translations)', () => {
 });
 
 test('every literal key passed to t() exists (no untranslated key shows in the UI)', () => {
-  const src = sourceText(path.join(path.dirname(url.fileURLToPath(import.meta.url)), '..', 'src'));
-  const used = new Set([...src.matchAll(/\bt\(\s*['"`]([A-Za-z]+\.[A-Za-z0-9_.]+)['"`]/g)].map((m) => m[1]));
+  const src = sourceText();
+  // t('key') on the page; t("key"), t!("key", …) and t_with("key", …) in Rust
+  const used = new Set([...src.matchAll(/\bt(?:!|_with)?\(\s*['"`]([A-Za-z]+\.[A-Za-z0-9_.]+)['"`]/g)].map((m) => m[1]));
   assert.ok(used.size > 50, 'the scan found the t() calls');
   assert.deepEqual([...used].filter((key) => !(key in en)), []);
 });

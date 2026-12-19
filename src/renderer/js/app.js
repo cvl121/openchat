@@ -6,7 +6,7 @@ import { t, setLocale, resolveLocale, currentLocale } from '../../shared/i18n.js
 import { compareVersions } from '../../shared/version.js';
 import { notesSince } from '../../shared/whatsnew.js';
 import { APP_NAME } from '../../shared/appInfo.js';
-import { state, loadAll, scheduleSettingsSave, saveSettingsNow, saveSettingsSync, isCurrentChatGenerating, PROVIDERS, chatProviderIds, isCliAgent } from './state.js';
+import { state, loadAll, scheduleSettingsSave, saveSettingsNow, flushSettingsSave, isCurrentChatGenerating, PROVIDERS, chatProviderIds, isCliAgent } from './state.js';
 import { initSidebar, renderSidebar, toggleSidebar } from './views/sidebar.js';
 import {
   initChat,
@@ -51,7 +51,7 @@ const APP_FONTS = {
   mono: "ui-monospace, 'SF Mono', Menlo, Consolas, monospace",
 };
 
-/** Resolve and apply the UI language; the main process mirrors it for the menu. */
+/** Resolve and apply the UI language; the Rust side mirrors it for the menu. */
 function applyLocale() {
   const locale = resolveLocale(state.settings.language, navigator.language);
   setLocale(locale);
@@ -501,12 +501,17 @@ async function main() {
     toast(msg, 'error');
   });
 
-  // Don't lose debounced settings changes when the window closes.
-  // Synchronous IPC: an async invoke isn't guaranteed to reach main
-  // before the window is torn down.
-  window.addEventListener('beforeunload', () => {
-    saveSettingsSync();
+  // Don't lose a settings change that is still waiting on its timer when the
+  // window closes or the app quits: the Rust side asks before either, and
+  // holds the window until this has answered (for a bounded time).
+  window.tavern.on('app:beforeClose', async () => {
+    await flushSettingsSave();
+    window.tavern.app.readyToClose();
   });
+  // The app can also be ended from outside (the Dock's Quit, a shutdown)
+  // with no question asked: write a pending change as soon as the window is
+  // left
+  window.addEventListener('blur', flushSettingsSave);
 
   state.view = 'chat';
   await openLatestConversation();

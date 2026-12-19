@@ -6,7 +6,7 @@
 // nested lists, and rules.
 //
 // All input is HTML-escaped before any markup is generated. Links are limited
-// to http(s) and open through the main process (misc:openExternal); CSP blocks
+// to http(s) and open through the Rust side (misc.openExternal); CSP blocks
 // inline handlers, so clicks are handled by one delegated listener below.
 
 import { escapeHtml } from './util.js';
@@ -397,7 +397,7 @@ if (typeof document !== 'undefined') {
     if (btn) {
       const code = btn.closest('.md-code')?.querySelector('code');
       if (!code) return;
-      navigator.clipboard?.writeText?.(code.textContent ?? '');
+      window.tavern?.misc?.copyText?.(code.textContent ?? '');
       btn.textContent = t('common.copied');
       btn.classList.add('copied');
       setTimeout(() => {

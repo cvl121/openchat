@@ -2,10 +2,10 @@
 
 Releases are produced by `.github/workflows/build.yml` on a `v*` tag. The
 release is created as a **draft** and must be published by hand at the end;
-the in-app updater (`electron-updater`) reads the *latest published* release,
-so publishing before every platform has attached its `latest*.yml` makes
-"Download & Install" 404 for users. macOS (signed + notarized) always finishes
-last.
+the in-app updater reads `latest.json` from the *latest published* release,
+and that file is attached by the workflow's last job, once every platform has
+attached its update. Publishing before it is there leaves "Download & Install"
+with nothing to download.
 
 ## 1. Prepare the version
 
@@ -13,7 +13,9 @@ last.
    version. `en` is required; `es`, `ja`, `zh-CN` are optional and fall back
    to English. Keep items user-facing.
 2. Bump `version` in `package.json` (and `package-lock.json`, e.g.
-   `npm version X.Y.Z --no-git-tag-version`).
+   `npm version X.Y.Z --no-git-tag-version`). It is the app's version
+   everywhere: `src-tauri/tauri.conf.json` points at it, and the version in
+   `src-tauri/Cargo.toml` is not used.
 3. `npm run lint && npm test` — the whatsnew test fails if
    `WHATS_NEW[0].version` and `package.json` disagree.
 4. Commit on `main`: `Release X.Y.Z: add What's New notes and bump version`.
@@ -25,28 +27,28 @@ git tag vX.Y.Z
 git push origin main vX.Y.Z
 ```
 
-The tag push starts `Build`: `build` (windows-latest `--win`, ubuntu-latest
-`--linux`) and `build-mac` (macos-15, `release-signing` environment, Developer
-ID secrets, notarization). Each job first checks that the tag equals
+The tag push starts `Build`: `build` (windows-latest: the NSIS installer;
+ubuntu-22.04: AppImage and deb), `build-mac` (Apple silicon, Developer ID
+signature, notarization) and, after both, `manifest`. Every job runs in the
+`release-signing` environment. Each build job first checks that the tag equals
 `v` + the `package.json` version (a mismatch fails the job before anything is
-built), runs `npm test`, packages with
-`electron-builder --publish never`, and then attaches its installers,
-`latest*.yml`, and `*.blockmap` to the GitHub Release for the tag with
-`draft: 'true'`. The first job to finish creates the draft; later jobs add
-to it.
+built), runs `npm test`, builds with `npx tauri build`, and attaches its
+installers and the signature of its update (`*.sig`) to the GitHub Release for
+the tag with `draft: 'true'`. The first job to finish creates the draft; later
+jobs add to it. `manifest` then writes `latest.json` from the three signatures
+(`.github/scripts/updater-manifest.mjs`) and attaches it: it fails if a
+platform's update is missing.
 
 ## 3. Wait, then publish
 
-1. Watch the run until **all three** jobs are green
+1. Watch the run until **all four** jobs are green
    (`gh run watch` or the Actions tab).
-2. Check the draft has everything: `.dmg` + mac `.zip` + `latest-mac.yml`,
-   `.exe` + win `.zip` + `latest.yml`, `.AppImage` + `.deb` +
-   `latest-linux.yml`, plus blockmaps.
+2. Check the draft has everything:
    `gh release view vX.Y.Z --json assets --jq '.assets[].name'`
-   The Windows installer must be listed as `OpenChat-Setup-X.Y.Z.exe`, the
-   exact name `latest.yml` points at (`nsis.artifactName` in `package.json`
-   keeps spaces out of it: GitHub renames an uploaded `OpenChat Setup X.Y.Z.exe`
-   to `OpenChat.Setup.X.Y.Z.exe`, and the in-app updater then 404s on Windows).
+   - macOS: `OpenChat_X.Y.Z_aarch64.dmg`, `OpenChat_X.Y.Z_aarch64.app.tar.gz` + `.sig`
+   - Windows: `OpenChat_X.Y.Z_x64-setup.exe` + `.sig`
+   - Linux: `OpenChat_X.Y.Z_amd64.AppImage` + `.sig`, `OpenChat_X.Y.Z_amd64.deb`
+   - `latest.json`, whose three `url`s name exactly those update files
 3. Publish: `gh release edit vX.Y.Z --draft=false`
    (add release notes with `--notes` / `--notes-file` if wanted).
 
@@ -70,12 +72,37 @@ release is already published: it would be pulled back to a draft, and with
 older releases pruned the updater would have no published release to read. Do not edit the draft's published state from the GitHub UI
 while a build is running.
 
+## Signing
+
+Two things are signed, with different keys, both secrets of the
+`release-signing` environment:
+
+- **The updater key** signs every platform's update; the app checks an update
+  against the public half in `src-tauri/tauri.conf.json`
+  (`plugins.updater.pubkey`) and installs nothing that does not match.
+  `TAURI_SIGNING_PRIVATE_KEY` is the private key's text (the file
+  `npx tauri signer generate` wrote), `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` its
+  password (empty if it has none). Keep the private key somewhere safe outside
+  the repository: once a release is out, an app that is installed accepts
+  updates signed with this key only, so losing it means every user has to
+  download the next version by hand.
+- **The Developer ID certificate** signs and notarizes the macOS app:
+  `CSC_LINK` (the certificate as a base64-encoded `.p12`), `CSC_KEY_PASSWORD`,
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Windows and
+  Linux installers carry no code signature.
+
 ## Notes
 
-- Electron fuses (`build.electronFuses` in `package.json`) and ASAR integrity
-  are applied by electron-builder at packaging time; they do not affect
-  `npm start`.
-- Bump Electron majors deliberately (Dependabot only proposes minors/patches
+- The macOS app needs macOS 27 or later
+  (`bundle.macOS.minimumSystemVersion` in `src-tauri/tauri.conf.json`), and is
+  built for Apple silicon only. The runner image of `build-mac` must have an
+  Xcode that knows that system version.
+- Versions up to 0.9.12 were built on Electron and look for `latest*.yml`,
+  which is no longer published: an installed copy of one of them does not
+  update itself to a later version. Its update banner still links to the
+  release page; the data folder is the same, so nothing is lost by installing
+  the new version over it.
+- Bump Tauri majors deliberately (Dependabot only proposes minors/patches
   for it) and smoke-test the packaged app on at least one platform.
 - Third-party actions in the workflows are pinned to commit SHAs. When
   bumping one, verify the SHA against the upstream tag.

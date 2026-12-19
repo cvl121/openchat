@@ -18,102 +18,22 @@ permissions:
   contents: read
 
 jobs:
-  # Windows and Linux builds are unsigned — no credentials in these jobs.
+  # Every job runs in the release-signing environment: each signs the update
+  # it builds with the updater key (the app accepts an update only with that
+  # signature), and the macOS job holds the Developer ID secrets too. The
+  # environment only admits runs from main or v* tags.
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
-            args: --win
-          - os: ubuntu-latest
-            args: --linux
+            bundles: nsis
+          # The oldest Ubuntu still supported: an AppImage runs on systems
+          # with the C library it was built against, or a newer one
+          - os: ubuntu-22.04
+            bundles: appimage,deb
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write # attach installers to the GitHub Release
-    steps:
-      # A manual dispatch runs from a branch (the release-signing environment
-      # only admits main or v* tags as the run's ref), but the installers it
-      # attaches must be built from the release tag's source, not from
-      # whatever the branch has moved on to since.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.release_tag || github.ref }}
-
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: npm
-
-      # electron-builder names the installers and latest*.yml after
-      # package.json, so a tag that disagrees with it would attach one
-      # version's files to another version's release.
-      - name: Check the release tag matches package.json
-        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
-        run: |
-          version=$(node -p "require('./package.json').version")
-          if [ "$RELEASE_TAG" != "v$version" ]; then
-            echo "::error::Release tag $RELEASE_TAG does not match package.json version $version (expected v$version)"
-            exit 1
-          fi
-
-      - run: npm ci
-
-      - run: npm test
-
-      - run: npx electron-builder ${{ matrix.args }} --publish never
-
-      # Best-effort: artifact storage is quota-limited on private repos, and a
-      # full quota must not block attaching installers to the release below.
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        continue-on-error: true
-        with:
-          name: ${{ github.event.repository.name }}-${{ matrix.os }}
-          path: |
-            dist/*.zip
-            dist/*.exe
-            dist/*.AppImage
-            dist/*.deb
-
-      # On version tags (v1.0.0, v1.1.0, ...) — or a manual dispatch naming a
-      # release tag — attach the installers to a GitHub Release so users can
-      # download them from the Releases page.
-      #
-      # The release stays a DRAFT until published by hand: the in-app updater
-      # reads the latest published release, so publishing before every job has
-      # attached its assets (macOS notarization finishes last) 404s "Download &
-      # Install" on the not-yet-attached latest*.yml. Publish once the run is
-      # green: `gh release edit vX --draft=false`. Manual dispatches exist to
-      # finish a draft after a failed job, so they force draft too — an empty
-      # `draft` input does NOT preserve state (softprops treats it as false and
-      # published v0.9.12 from the Linux job, seven minutes before latest-mac.yml).
-      - name: Attach to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          tag_name: ${{ inputs.release_tag || '' }}
-          draft: 'true'
-          files: |
-            dist/*.zip
-            dist/*.exe
-            dist/*.AppImage
-            dist/*.deb
-            dist/latest*.yml
-            dist/*.blockmap
-
-  # macOS signing runs in its own job bound to the release-signing
-  # environment: the Developer ID secrets live there (not repo-wide), and the
-  # environment only admits runs from main or v* tags.
-  build-mac:
-    # Pinned: macos-latest moved to a macOS 26 image (20260907) on which
-    # electron-builder's temporary signing keychain fails to unlock
-    # ("SecKeychainUnlock: The user name or passphrase you entered is not
-    # correct", v0.9.12 run 34929249099). macos-15 is arm64 too and still
-    # cross-packages the x64 build.
-    runs-on: macos-15
     environment: release-signing
     permissions:
       contents: write # attach installers to the GitHub Release
@@ -131,9 +51,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      # electron-builder names the installers and latest*.yml after
-      # package.json, so a tag that disagrees with it would attach one
-      # version's files to another version's release.
+      # The installers and latest.json are named after package.json, so a tag
+      # that disagrees with it would attach one version's files to another
+      # version's release.
       - name: Check the release tag matches package.json
         if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
         shell: bash
@@ -146,26 +66,137 @@ jobs:
             exit 1
           fi
 
+      - name: Install the Linux libraries the app links against
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - run: rustup toolchain install stable --profile minimal
+
+      - run: rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
       - run: npm ci
 
       - run: npm test
 
-      - name: Build (signed + notarized)
-        run: npx electron-builder --mac --arm64 --x64 --publish never
+      - name: Build
+        run: npx tauri build --bundles ${{ matrix.bundles }}
         env:
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      # Best-effort: artifact storage is quota-limited on private repos, and a
+      # full quota must not block attaching installers to the release below.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        continue-on-error: true
+        with:
+          name: ${{ github.event.repository.name }}-${{ matrix.os }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+
+      # On version tags (v1.0.0, v1.1.0, ...) — or a manual dispatch naming a
+      # release tag — attach the installers to a GitHub Release so users can
+      # download them from the Releases page.
+      #
+      # The release stays a DRAFT until published by hand: the in-app updater
+      # reads latest.json from the latest published release, and that file is
+      # attached last, by the manifest job below, once every platform's
+      # update is there. Publish once the run is green:
+      # `gh release edit vX --draft=false`. Manual dispatches exist to finish
+      # a draft after a failed job, so they force draft too — an empty `draft`
+      # input does NOT preserve state (softprops treats it as false and
+      # published v0.9.12 from the Linux job, before macOS had attached).
+      - name: Attach to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ inputs.release_tag || '' }}
+          draft: 'true'
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/nsis/*.exe.sig
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/appimage/*.AppImage.sig
+            src-tauri/target/release/bundle/deb/*.deb
+
+  # macOS: signed with the Developer ID and notarized. Apple silicon only:
+  # the app needs macOS 27, which no Intel Mac runs.
+  build-mac:
+    # The image's Xcode must know the minimum system version the app is built
+    # for (bundle.macOS.minimumSystemVersion in src-tauri/tauri.conf.json).
+    runs-on: macos-latest
+    environment: release-signing
+    permissions:
+      contents: write # attach installers to the GitHub Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the release tag matches package.json
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "::error::Release tag $RELEASE_TAG does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+
+      - run: rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+
+      - run: rustup default stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - run: npm test
+
+      # The secrets keep the names they had under electron-builder. CSC_LINK
+      # is the Developer ID certificate as a base64-encoded .p12.
+      - name: Build (signed + notarized)
+        run: npx tauri build --target aarch64-apple-darwin --bundles app,dmg
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.CSC_LINK }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      # The update archive has no version or architecture in its name; give
+      # it both, so that it can sit in a release beside the other platforms'
+      - name: Name the update archive
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          cd src-tauri/target/aarch64-apple-darwin/release/bundle/macos
+          mv OpenChat.app.tar.gz "OpenChat_${version}_aarch64.app.tar.gz"
+          mv OpenChat.app.tar.gz.sig "OpenChat_${version}_aarch64.app.tar.gz.sig"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         continue-on-error: true
         with:
           name: ${{ github.event.repository.name }}-macos
-          path: |
-            dist/*.dmg
-            dist/*.zip
+          path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
 
       # Draft semantics: see the matching step in the build job above.
       - name: Attach to GitHub Release
@@ -175,7 +206,32 @@ jobs:
           tag_name: ${{ inputs.release_tag || '' }}
           draft: 'true'
           files: |
-            dist/*.dmg
-            dist/*.zip
-            dist/latest*.yml
-            dist/*.blockmap
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
+
+  # Last, and only when every platform has attached its update: latest.json,
+  # the file the in-app updater reads. A draft that has it is complete.
+  manifest:
+    if: startsWith(github.ref, 'refs/tags/') || inputs.release_tag != ''
+    needs: [build, build-mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach latest.json to the GitHub Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Write and attach latest.json
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          mkdir signatures
+          gh release download "$RELEASE_TAG" --pattern '*.sig' --dir signatures
+          node .github/scripts/updater-manifest.mjs "$version" signatures > latest.json
+          cat latest.json
+          gh release upload "$RELEASE_TAG" latest.json --clobber

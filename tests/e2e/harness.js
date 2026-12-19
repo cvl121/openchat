@@ -1,25 +1,29 @@
-// End-to-end harness: starts the real app (Electron, this checkout) on a data
-// folder of its own and drives its window over the Chrome DevTools Protocol.
-// No test-only dependency: Electron is already here, and Node brings fetch,
-// WebSocket and an HTTP server for the stand-in provider.
+// End-to-end harness: starts the real app (this checkout's debug build, made
+// with the `e2e` feature) on a data folder of its own and drives its window.
+// No test-only dependency: Node brings sockets, fetch and an HTTP server for
+// the stand-in provider.
 //
-// The app under test is the app as shipped: nothing in src/ knows about these
-// tests. What cannot be driven this way is a native dialog (file picker,
-// folder picker); tests hand the app a picked path the way a drop does, see
-// pickPath().
+// The way in is src-tauri/src/e2e.rs: a loopback port the app opens only in
+// a build made with `--features e2e` (`npm run test:e2e` makes one), which
+// runs JavaScript in the window. The webview has no remote debugging protocol
+// on every platform, so the pointer and the keyboard are the events the page
+// would get from them, dispatched in the page. What cannot be driven this way
+// is a native dialog (file picker, folder picker); tests hand the app a
+// picked path directly, see pickPath().
 
 // Functions handed to evaluate() and waitFor() run in the app's window
-/* global document, window */
+/* global document, window, PointerEvent, KeyboardEvent */
 
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import url from 'node:url';
-import electronPath from 'electron';
 
 export const APP_DIR = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..', '..');
+const APP_BINARY = path.join(APP_DIR, 'src-tauri', 'target', 'debug', process.platform === 'win32' ? 'openchat.exe' : 'openchat');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -122,17 +126,20 @@ process.stdin.on('end', () => {
 
 /** Start the app on `dataDir` and connect to its window. `env` adds to (or replaces in) the environment the app starts with. */
 export async function launchApp(dataDir, { env = {} } = {}) {
-  const child = spawn(electronPath, [APP_DIR, `--user-data-dir=${dataDir}`, '--remote-debugging-port=0'], {
+  if (!fs.existsSync(APP_BINARY)) {
+    throw new Error(`No app to test at ${APP_BINARY}: run \`npm run test:e2e\`, which builds it first`);
+  }
+  const child = spawn(APP_BINARY, [`--user-data-dir=${dataDir}`], {
     cwd: APP_DIR,
     env: { ...process.env, ...env },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let stderr = '';
   const port = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`The app did not open a debugging port:\n${stderr}`)), 30_000);
+    const timer = setTimeout(() => reject(new Error(`The app did not open its test port:\n${stderr}`)), 30_000);
     child.stderr.on('data', (chunk) => {
       stderr += chunk;
-      const found = /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(stderr);
+      const found = /E2E listening on 127\.0\.0\.1:(\d+)/.exec(stderr);
       if (found) {
         clearTimeout(timer);
         resolve(Number(found[1]));
@@ -144,50 +151,50 @@ export async function launchApp(dataDir, { env = {} } = {}) {
     });
   });
 
-  // The window is a "page" target once it has loaded index.html
-  let target = null;
-  for (let attempt = 0; attempt < 150 && !target; attempt++) {
-    try {
-      const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-      target = targets.find((entry) => entry.type === 'page' && entry.url.endsWith('index.html')) ?? null;
-    } catch {}
-    if (!target) await sleep(100);
-  }
-  if (!target) throw new Error('The app window did not appear');
-
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  // One JSON object per line each way; an answer carries its request's id
+  const socket = net.connect(port, '127.0.0.1');
   await new Promise((resolve, reject) => {
-    socket.addEventListener('open', resolve, { once: true });
-    socket.addEventListener('error', () => reject(new Error('Could not connect to the app window')), { once: true });
+    socket.once('connect', resolve);
+    socket.once('error', () => reject(new Error('Could not connect to the app')));
   });
   let lastId = 0;
+  let buffered = '';
   const pending = new Map();
-  socket.addEventListener('message', (event) => {
-    const message = JSON.parse(event.data);
-    const waiting = pending.get(message.id);
-    if (!waiting) return;
-    pending.delete(message.id);
-    if (message.error) waiting.reject(new Error(message.error.message));
-    else waiting.resolve(message.result);
+  socket.setEncoding('utf8');
+  socket.on('data', (chunk) => {
+    buffered += chunk;
+    let at;
+    while ((at = buffered.indexOf('\n')) >= 0) {
+      const message = JSON.parse(buffered.slice(0, at));
+      buffered = buffered.slice(at + 1);
+      const waiting = pending.get(message.id);
+      if (!waiting) continue;
+      pending.delete(message.id);
+      if (message.ok) waiting.resolve(message.value);
+      else waiting.reject(new Error(message.error));
+    }
   });
-  const send = (method, params = {}) =>
+  const closed = () => {
+    for (const waiting of pending.values()) waiting.reject(new Error(`The app went away:\n${stderr}`));
+    pending.clear();
+  };
+  socket.on('close', closed);
+  socket.on('error', closed);
+  const send = (op, params = {}) =>
     new Promise((resolve, reject) => {
       const id = ++lastId;
       pending.set(id, { resolve, reject });
-      socket.send(JSON.stringify({ id, method, params }));
+      socket.write(`${JSON.stringify({ id, op, ...params })}\n`);
     });
 
   const app = {
     dataDir,
+    /** The app's process id (to find its window from outside, for a screenshot). */
+    pid: child.pid,
 
     /** Run `fn(arg)` in the window and return its (awaited, JSON-serializable) result. */
-    async evaluate(fn, arg) {
-      const expression = `(${fn})(${JSON.stringify(arg ?? null)})`;
-      const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-      if (result.exceptionDetails) {
-        throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-      }
-      return result.result.value;
+    evaluate(fn, arg) {
+      return send('eval', { expression: `(${fn})(${JSON.stringify(arg ?? null)})` });
     },
 
     /** Wait until `fn(arg)` returns something truthy in the window, and return it. */
@@ -217,34 +224,40 @@ export async function launchApp(dataDir, { env = {} } = {}) {
       );
     },
 
-    /** Rest the pointer on the middle of the first element matching `selector`. */
+    /** Rest the pointer on the first element matching `selector`: it leaves what it was on, and arrives. */
     async hover(selector) {
-      const at = await app.waitFor(
+      await app.waitFor(
         (wanted) => {
           const element = document.querySelector(wanted);
-          if (!element) return null;
+          if (!element) return false;
           element.scrollIntoView({ block: 'center' });
           const rect = element.getBoundingClientRect();
-          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          const at = { clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, bubbles: true, pointerType: 'mouse' };
+          const before = window.__e2eHovered;
+          if (before?.isConnected) before.dispatchEvent(new PointerEvent('pointerout', { ...at, relatedTarget: element }));
+          window.__e2eHovered = element;
+          element.dispatchEvent(new PointerEvent('pointerover', { ...at, relatedTarget: before ?? null }));
+          element.dispatchEvent(new PointerEvent('pointermove', at));
+          return true;
         },
         selector,
         { what: selector }
       );
-      // Two moves: the first brings the pointer in, the second is the rest that follows
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x - 1, y: at.y });
-      await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
     },
 
     /** Type into whatever has focus, as the keyboard would. */
     async type(text) {
-      await send('Input.insertText', { text });
+      await app.evaluate((typed) => document.execCommand('insertText', false, typed), text);
     },
 
     async press(key) {
-      const codes = { Enter: 13, Escape: 27 };
-      const event = { key, code: key, windowsVirtualKeyCode: codes[key], nativeVirtualKeyCode: codes[key] };
-      await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event });
-      await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+      await app.evaluate((pressed) => {
+        const codes = { Enter: 13, Escape: 27 };
+        const target = document.activeElement ?? document.body;
+        const event = { key: pressed, code: pressed, keyCode: codes[pressed], which: codes[pressed], bubbles: true, cancelable: true };
+        target.dispatchEvent(new KeyboardEvent('keydown', event));
+        target.dispatchEvent(new KeyboardEvent('keyup', event));
+      }, key);
     },
 
     /** Type a message into the chat input and send it. */
@@ -268,29 +281,12 @@ export async function launchApp(dataDir, { env = {} } = {}) {
     },
 
     /**
-     * Hand the app a path the way the user would by dropping it on the
-     * window: the app accepts a path from the page only when it came out of a
-     * real File (a native picker or a drop), and this makes one. Returns the
-     * path as the page sees it.
+     * Hand the app a path as the user would by choosing it in a file dialog:
+     * the app accepts a path from the page only when the user picked it, and
+     * the test port marks this one as picked. Returns the path.
      */
-    async pickPath(file) {
-      await app.evaluate(() => {
-        document.getElementById('e2e-file')?.remove();
-        const input = document.createElement('input');
-        input.type = 'file';
-        input.id = 'e2e-file';
-        input.style.display = 'none';
-        document.body.append(input);
-      });
-      const { root } = await send('DOM.getDocument');
-      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#e2e-file' });
-      await send('DOM.setFileInputFiles', { nodeId, files: [file] });
-      return app.evaluate(() => {
-        const input = document.getElementById('e2e-file');
-        const picked = window.tavern.misc.pathForFile(input.files[0]);
-        input.remove();
-        return picked;
-      });
+    pickPath(file) {
+      return send('mint', { path: file });
     },
 
     /** Point the app at the stand-in provider (Settings → API, done directly). */
@@ -306,24 +302,14 @@ export async function launchApp(dataDir, { env = {} } = {}) {
       }, provider.url);
     },
 
-    /** Quit the app, giving it the chance to write what it has pending. */
+    /** Quit the app the way the menu's Quit does: the page writes what it has pending, then the app leaves. */
     async close() {
-      try {
-        await app.evaluate(async () => {
-          const { saveSettingsNow } = await import('./js/state.js');
-          await saveSettingsNow();
-        });
-      } catch {}
-      try {
-        socket.close();
-      } catch {}
-      if (child.exitCode === null) {
-        const exited = new Promise((resolve) => child.once('exit', resolve));
-        child.kill();
-        const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
-        await exited;
-        clearTimeout(timer);
-      }
+      const exited = new Promise((resolve) => (child.exitCode === null ? child.once('exit', resolve) : resolve()));
+      send('quit').catch(() => {});
+      const timer = setTimeout(() => child.kill('SIGKILL'), 8000);
+      await exited;
+      clearTimeout(timer);
+      socket.destroy();
     },
   };
 

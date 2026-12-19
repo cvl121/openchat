@@ -22,7 +22,9 @@ Reports are especially welcome for:
 - API key handling (encryption at rest, what reaches disk or logs)
 - Parsing of imported files — JSONL chats and preset JSON
 - The `tavern://` protocol handler and anything that could load remote
-  content or execute script in the renderer
+  content or execute script in the app's page
+- The commands the page can call (`src-tauri/src/ipc/`): anything that lets
+  it read or write a path the user did not pick
 - The OpenRouter sign-in: the one-shot loopback callback server and the
   code exchange
 - The update check and CI/release pipeline

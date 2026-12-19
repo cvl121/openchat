@@ -1,4 +1,4 @@
-// Locale-aware text helpers shared by the renderer and main process.
+// Locale-aware text helpers shared by the page and the Rust side (twin: src-tauri/crates/core/src/text.rs).
 
 /**
  * Truncate to at most `n` Unicode code points. String.slice counts UTF-16

@@ -1,8 +1,8 @@
-// Provider registry shared by the main process (request building in llm.js)
+// Provider registry shared by the Rust side (request building in src-tauri/crates/llm)
 // and the renderer (labels, defaults, key links in state.js). One table so
 // the two sides can't drift apart.
 //
-// Fields: label (UI name), baseURL (main-process default endpoint),
+// Fields: label (UI name), baseURL (Rust-side default endpoint),
 // requiresKey (what the UI must collect before sending), defaultModel,
 // keyURL (where to get a key), authURL (the provider's browser sign-in page,
 // for providers that can hand this app a key without the user pasting one),

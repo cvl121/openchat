@@ -467,7 +467,7 @@ export const en = {
   'whatsnew.version': 'Version {version}',
   'whatsnew.close': 'Got it',
 
-  // --- Menu (main process) ------------------------------------------------
+  // --- Menu (Rust side) ------------------------------------------------
   'menu.settings': 'Settings…',
   'menu.file': 'File',
   'menu.newChat': 'New Chat',
@@ -476,12 +476,9 @@ export const en = {
   'menu.history': 'Chat History',
   'menu.regenerate': 'Regenerate Last Response',
   'menu.view': 'View',
-  'menu.noGuesses': 'No Guesses Found',
-  'menu.addToDictionary': 'Add to Dictionary',
   'menu.copyLink': 'Copy Link',
-  'menu.lookUp': 'Look Up “{text}”',
 
-  // --- Errors (main process, user-facing) ---------------------------------
+  // --- Errors (Rust side, user-facing) ---------------------------------
   'errors.connectionStalled': 'The connection stalled — no data received for 2 minutes',
   'errors.requestTimedOut': 'The request timed out — no response after {minutes} minutes',
   'errors.keyRejected': '{label} rejected the API key (HTTP {status}) — check it in Settings → API',
@@ -498,8 +495,7 @@ export const en = {
   'errors.presetNotFound': 'Preset not found: {name}',
   'errors.updateCheckFailed': 'Update check failed (HTTP {status})',
   'errors.noUpdatePending': 'No update available to download',
-  'errors.pathNotMinted': 'Path was not selected via a file dialog or drag-and-drop',
-  'errors.memoryUnavailable': 'Memory is not available in this build of the app.',
+  'errors.pathNotMinted': 'Path was not selected in a file dialog',
   'errors.documentUnsupported': '{name}: only plain-text files (notes, Markdown, code, CSV, JSON and the like) can be added.',
   'errors.documentTooLarge': '{name}: larger than {mb} MB.',
   'errors.httpOnly': 'Only http(s) URLs may be opened',

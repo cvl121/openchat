@@ -467,7 +467,7 @@ export const ja = {
   'whatsnew.version': 'バージョン {version}',
   'whatsnew.close': 'OK',
 
-  // --- Menu (main process) ------------------------------------------------
+  // --- Menu (Rust side) ------------------------------------------------
   'menu.settings': '設定…',
   'menu.file': 'ファイル',
   'menu.newChat': '新規チャット',
@@ -476,12 +476,9 @@ export const ja = {
   'menu.history': 'チャット履歴',
   'menu.regenerate': '最後の応答を再生成',
   'menu.view': '表示',
-  'menu.noGuesses': '候補が見つかりません',
-  'menu.addToDictionary': '辞書に追加',
   'menu.copyLink': 'リンクをコピー',
-  'menu.lookUp': '「{text}」を調べる',
 
-  // --- Errors (main process, user-facing) ---------------------------------
+  // --- Errors (Rust side, user-facing) ---------------------------------
   'errors.connectionStalled': '接続が停止しました — 2分間データを受信していません',
   'errors.requestTimedOut': 'リクエストがタイムアウトしました — {minutes}分経っても応答がありません',
   'errors.keyRejected': '{label} がAPIキーを拒否しました（HTTP {status}）— 設定 → API で確認してください',
@@ -498,8 +495,7 @@ export const ja = {
   'errors.presetNotFound': 'プリセットが見つかりません: {name}',
   'errors.updateCheckFailed': 'アップデートの確認に失敗しました（HTTP {status}）',
   'errors.noUpdatePending': 'ダウンロード可能な更新はありません',
-  'errors.pathNotMinted': 'パスがファイルダイアログまたはドラッグ&ドロップで選択されていません',
-  'errors.memoryUnavailable': 'このビルドではメモリを利用できません。',
+  'errors.pathNotMinted': 'パスがファイルダイアログで選択されていません',
   'errors.documentUnsupported': '{name}: 追加できるのはプレーンテキストのファイル（メモ、Markdown、コード、CSV、JSON など）だけです。',
   'errors.documentTooLarge': '{name}: {mb} MB を超えています。',
   'errors.httpOnly': '開けるのは http(s) のURLのみです',

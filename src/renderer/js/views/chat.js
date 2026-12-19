@@ -54,7 +54,6 @@ import {
   stashDraft,
   imageModes,
   attachmentsFor,
-  addAttachment,
   removeAttachment,
   takeAttachments,
   rerender,
@@ -72,7 +71,7 @@ import {
 import { cacheFor, renderedBody, messageTokens, updateHeightModel, estimateHeight } from './chat/messageCache.js';
 
 import { persistChat, appendToChat } from './chat/store.js';
-import { attachFiles, stageFileObject, warnUnreadableAttachment, attachmentStrip } from './chat/attachments.js';
+import { attachFiles, stageFileObject, attachmentStrip } from './chat/attachments.js';
 import { refreshConversations, openConversation, newChat } from './chat/conversations.js';
 import { buildChatPrompt, resolveContextSize } from './chat/prompt.js';
 import { exportCurrentChat, openHistory } from './chat/dialogs/history.js';
@@ -949,22 +948,10 @@ export function renderChat({ scrollBottom = false } = {}) {
     const chat = state.currentChat;
     if (!chat) return;
     let staged = 0;
+    // The page gets a dropped file's contents, never its path
     for (const file of e.dataTransfer.files) {
       if (isDeleted(chat.file)) break;
-      const path = window.tavern.misc?.pathForFile?.(file);
-      try {
-        if (path) {
-          const attachment = await window.tavern.files.importUpload(path);
-          if (isDeleted(chat.file)) break;
-          addAttachment(chat.file, attachment);
-          warnUnreadableAttachment(attachment, chat);
-          staged++;
-        } else if (await stageFileObject(file, chat)) {
-          staged++;
-        }
-      } catch (err) {
-        toast(t('chat.couldNotAttach', { name: file.name, msg: err.message }), 'error');
-      }
+      if (await stageFileObject(file, chat)) staged++;
     }
     if (staged) rerender(chat);
   });
@@ -1199,7 +1186,7 @@ function messageEl(msg, index, lastAssistant = lastAssistantIndex()) {
   const actions = el(
     'div',
     { class: 'msg-actions' },
-    iconBtn({ class: 'btn-icon', title: t('common.copy'), 'aria-label': t('chat.copyMessage'), label: t('label.copy'), onclick: () => { navigator.clipboard.writeText(msg.mes); toast(t('common.copied')); } }, icon('copy', 14)),
+    iconBtn({ class: 'btn-icon', title: t('common.copy'), 'aria-label': t('chat.copyMessage'), label: t('label.copy'), onclick: () => { window.tavern.misc.copyText(msg.mes); toast(t('common.copied')); } }, icon('copy', 14)),
     iconBtn({ class: 'btn-icon', title: t('chat.edit'), 'aria-label': t('chat.editMessage'), label: t('label.edit'), onclick: () => editMessage(msg, index) }, icon('edit', 14)),
     isLastAssistant
       ? iconBtn({ class: 'btn-icon', title: t('chat.regenerateTitle', { mod: MOD }), 'aria-label': t('chat.regenerateAria'), label: t('label.regenerate'), onclick: () => regenerateLast() }, icon('regenerate', 14))
@@ -1367,7 +1354,7 @@ const PENDING_PAINT_MS = 150;
 
 // ---------------------------------------------------------------------------
 // Recall: passages of earlier conversations and of saved documents that bear
-// on the newest question (main process: memory.js), added to the prompt when
+// on the newest question (the Rust side: src-tauri/crates/memory), added to the prompt when
 // the user has turned the feature on.
 
 async function generateResponse({
