@@ -9,6 +9,47 @@ import { compareVersions } from './version.js';
 
 export const WHATS_NEW = [
   {
+    version: '0.10.0',
+    items: {
+      en: [
+        'Changed: OpenChat is rebuilt on a lighter foundation, and is far smaller on macOS and Windows. Your data folder, conversations and API keys carry over as they are.',
+        'Changed: OpenChat is now a chat app with one assistant. Characters, personas and world lore are no longer part of it; their files stay untouched in your data folder.',
+        'New: Memory (Settings → Memory, off by default). The app recalls passages from earlier conversations and from a library of your text documents, and each reply lists what it was given. Recalled passages are sent to the provider with your message.',
+        'New: command-line agents (Settings → Developer). Claude Code or Codex CLI, installed and signed in on your computer, can answer in place of an API provider.',
+        'New look: one set of line icons, your messages in a bubble on the right, replies as plain text across the reading column, a message’s actions under it on hover, and a new app icon.',
+        'New: every button says what it does when the pointer rests on it. Attached PDFs are sent as files to OpenRouter, OpenAI, Claude and Gemini. Requests follow the system proxy settings.',
+        'Fixed: numbered lists keep their numbers across blank lines and code blocks; Continue works with models that take no prefill; a conversation that cannot be read no longer keeps the app from starting; a blocked or empty reply says so instead of leaving a blank message.',
+      ],
+      es: [
+        'Cambio: OpenChat se ha reconstruido sobre una base más ligera, y ocupa mucho menos en macOS y Windows. Tu carpeta de datos, tus conversaciones y tus claves API siguen como estaban.',
+        'Cambio: OpenChat es ahora una app de chat con un solo asistente. Los personajes, las personas y el lore de mundos ya no forman parte de ella; sus archivos quedan intactos en tu carpeta de datos.',
+        'Nuevo: Memoria (Ajustes → Memoria, desactivada por defecto). La app recupera pasajes de conversaciones anteriores y de una biblioteca de tus documentos de texto, y cada respuesta indica lo que recibió. Los pasajes recuperados se envían al proveedor junto con tu mensaje.',
+        'Nuevo: agentes de línea de comandos (Ajustes → Desarrollador). Claude Code o Codex CLI, instalados y con la sesión iniciada en tu equipo, pueden responder en lugar de un proveedor de API.',
+        'Nuevo aspecto: un único juego de iconos de línea, tus mensajes en una burbuja a la derecha, las respuestas como texto sin recuadro en la columna de lectura, las acciones de un mensaje debajo de él al pasar el puntero, y un nuevo icono de la app.',
+        'Nuevo: cada botón dice lo que hace cuando el puntero se detiene sobre él. Los PDF adjuntos se envían como archivos a OpenRouter, OpenAI, Claude y Gemini. Las peticiones siguen la configuración de proxy del sistema.',
+        'Corregido: las listas numeradas conservan su numeración tras líneas en blanco y bloques de código; Continuar funciona con los modelos que no admiten prefill; una conversación que no se puede leer ya no impide que la app arranque; una respuesta bloqueada o vacía lo indica en lugar de dejar un mensaje en blanco.',
+      ],
+      'zh-CN': [
+        '变更：OpenChat 在更轻量的基础上重新构建，在 macOS 和 Windows 上体积小了很多。数据文件夹、对话和 API 密钥原样保留。',
+        '变更：OpenChat 现在是只有一个助手的聊天应用。角色、用户角色和世界书不再是它的一部分；它们的文件仍原封不动地留在数据文件夹中。',
+        '新增：记忆（设置 → 记忆，默认关闭）。应用会从以前的对话和你的文本文档库中找出相关段落，每条回复都会列出它收到的内容。找到的段落会随消息一起发送给提供商。',
+        '新增：命令行代理（设置 → 开发者）。已在你的电脑上安装并登录的 Claude Code 或 Codex CLI 可以代替 API 提供商来回答。',
+        '新外观：一套统一的线条图标，你的消息显示在右侧的气泡中，回复以纯文本形式排在阅读栏内，指针悬停时消息的操作显示在其下方，还有新的应用图标。',
+        '新增：指针停在任何按钮上时都会显示它的用途。附加的 PDF 会作为文件发送给 OpenRouter、OpenAI、Claude 和 Gemini。请求遵循系统代理设置。',
+        '修复：编号列表在空行和代码块之后保持编号；「继续」可用于不接受预填的模型；无法读取的对话不再妨碍应用启动；被拦截或为空的回复会明确说明，而不是留下一条空白消息。',
+      ],
+      ja: [
+        '変更：OpenChat をより軽い土台の上に作り直しました。macOS と Windows ではサイズが大幅に小さくなっています。データフォルダ、会話、API キーはそのまま引き継がれます。',
+        '変更：OpenChat はアシスタント 1 つのチャットアプリになりました。キャラクター、ペルソナ、ワールドロアは含まれなくなりましたが、それらのファイルはデータフォルダにそのまま残ります。',
+        '新機能：メモリ（設定 → メモリ、既定ではオフ）。以前の会話とテキスト文書のライブラリから関連する箇所を探し出し、各返信には渡された内容が一覧表示されます。見つかった箇所はメッセージと一緒にプロバイダーへ送信されます。',
+        '新機能：コマンドラインエージェント（設定 → 開発者）。お使いのコンピューターにインストールしてサインイン済みの Claude Code または Codex CLI が、API プロバイダーの代わりに回答できます。',
+        '新しい外観：統一された線のアイコン、右側の吹き出しに表示される自分のメッセージ、読みやすい幅に並ぶ枠なしの返信、ポインターを重ねるとメッセージの下に現れる操作ボタン、そして新しいアプリアイコン。',
+        '新機能：ポインターを止めると、どのボタンも何をするものかを表示します。添付した PDF は OpenRouter、OpenAI、Claude、Gemini へファイルとして送信されます。リクエストはシステムのプロキシ設定に従います。',
+        '修正：番号付きリストは空行やコードブロックをまたいでも番号を保ちます。「続ける」はプレフィルを受け付けないモデルでも動作します。読み込めない会話があってもアプリが起動するようになりました。ブロックされた返信や空の返信は、空白のメッセージを残さずその旨を表示します。',
+      ],
+    },
+  },
+  {
     version: '0.9.12',
     items: {
       en: [
