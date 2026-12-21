@@ -1,0 +1,1061 @@
+/* OpenChat — design system */
+
+/* Every colour is written once as light-dark(light, dark). Which side applies
+   follows color-scheme: the OS preference until the page script has read the
+   saved setting (the Rust side points that preference at the saved theme
+   before the window opens, so the first paint is already right), then the
+   data-theme attribute the script sets. */
+:root {
+  --bg: light-dark(#ffffff, #17171c);
+  --bg-sidebar: light-dark(#f6f6f8, #121216);
+  --bg-raised: light-dark(#ffffff, #1f1f26);
+  --bg-input: light-dark(#f1f1f5, #25252e);
+  --bg-hover: light-dark(#e8e8ee, #2a2a34);
+  --border: light-dark(#e2e2e9, #2c2c37);
+  --text: light-dark(#16161f, #eef);
+  --text-dim: light-dark(#4e4e60, #a8a8b8);
+  --text-faint: light-dark(#82828f, #767686);
+  --accent: #7c6fd4;
+  --accent-hover: #8d80e5;
+  --accent-text: #ffffff;
+  --danger: #d9596a;
+  --danger-hover: light-dark(#c2404f, #e8707f);
+  --danger-text: #ffffff;
+  --info: light-dark(#2a6fb0, #6aa9e0);
+  --mark-bg: light-dark(#f3cf6a, #e8b75f);
+  --mark-text: light-dark(#16161f, #000000);
+  --ok: #5fb878;
+  --user-bubble: light-dark(#f0f0f4, #2a2a35);
+  --chat-text: light-dark(#3a3a46, #d8d8e0);
+  --chat-font-size: 14px;
+  --radius: 10px;
+  --sidebar-width: 280px;
+  /* Reading column: messages and the composer share it */
+  --column: 760px;
+  /* Width of a scrollbar. A list that may scroll reserves this much, so its
+     rows sit in the same place whether or not there is anything to scroll. */
+  --scrollbar: 9px;
+  color-scheme: light dark;
+}
+[data-theme='light'] { color-scheme: light; }
+[data-theme='dark'] { color-scheme: dark; }
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* The UI scale is a CSS zoom on <body> (app.js sets --ui-scale alongside it).
+   Viewport units are not divided by that zoom, so a plain 100vh inside the
+   body comes out zoom times too tall: at 1.4 the chat input and the sidebar
+   nav fall below the window edge. Size against these instead of vh/vw. */
+:root {
+  --ui-scale: 1;
+  --vh: calc(1vh / var(--ui-scale));
+  --vw: calc(1vw / var(--ui-scale));
+}
+
+html, body {
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--app-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif);
+  font-size: var(--app-font-size, 13px);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+#titlebar {
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  height: 38px; /* shell.js TITLE_STRIP_HEIGHT: a press in this strip moves the window */
+  z-index: 5;
+  pointer-events: none;
+}
+
+#app {
+  display: flex;
+  height: calc(100 * var(--vh));
+}
+
+button, input, textarea, select {
+  font-family: inherit;
+  font-size: inherit;
+  color: var(--text);
+}
+
+input[type='text'], input[type='password'], input[type='number'], textarea, select {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 10px;
+  outline: none;
+  width: 100%;
+}
+input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+textarea { resize: vertical; min-height: 64px; line-height: 1.45; }
+input[type='range'] { width: 100%; accent-color: var(--accent); }
+input[type='color'] {
+  width: 36px; height: 28px; padding: 2px;
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+}
+input[type='checkbox'] {
+  accent-color: var(--accent);
+  width: 15px; height: 15px;
+  flex-shrink: 0;
+  /* Right margin (not flex `gap`) because the label is often a bare text node,
+     and `gap` does not apply between a flex item and adjacent anonymous text. */
+  margin: 0 8px 0 0;
+}
+::placeholder { color: var(--text-faint); }
+
+.btn {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn:hover { background: var(--bg-hover); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.btn-primary:hover { background: var(--accent-hover); }
+.btn-danger { background: var(--danger); border-color: var(--danger); color: var(--danger-text); }
+.btn-danger:hover { background: var(--danger-hover); border-color: var(--danger-hover); }
+.btn-small { padding: 4px 10px; font-size: 12px; }
+.btn-icon {
+  background: none; border: none; cursor: pointer; color: var(--text-dim);
+  border-radius: 6px; font-size: 14px; line-height: 1;
+  /* Fixed square hit area keeps a row of buttons even, whatever each one holds (an icon,
+     or a short text label) */
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 26px; min-width: 26px; padding: 0 5px;
+}
+.icon { display: block; flex-shrink: 0; }
+.btn-icon:disabled { opacity: 0.35; cursor: default; }
+.btn-icon:disabled:hover { background: none; color: var(--text-dim); }
+.btn-icon:hover { background: var(--bg-hover); color: var(--text); }
+/* "Text labels" setting: icon buttons become compact bordered text buttons */
+.btn-icon.btn-text {
+  font-size: 12px; font-weight: 500; padding: 0 8px; height: 24px;
+  border: 1px solid var(--border); background: var(--bg-input); white-space: nowrap;
+}
+.btn-icon.btn-text:hover { background: var(--bg-hover); }
+.msg-footer .btn-icon.btn-text { height: 22px; font-size: 11px; padding: 0 6px; }
+body.text-buttons #sidebar-nav .nav-btn > span:first-child { display: none; }
+.btn:disabled, .btn-primary:disabled { opacity: 0.5; cursor: default; }
+
+/* ---------------------------------------------------------------- Sidebar */
+
+#sidebar {
+  width: var(--sidebar-width);
+  min-width: 200px;
+  max-width: 480px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  padding-top: 42px;
+  flex-shrink: 0;
+  transition: margin-left 0.22s ease;
+}
+/* Slide out under the window edge instead of vanishing; the panel keeps its
+   width so its content doesn't reflow mid-animation */
+#app.sidebar-collapsed #sidebar {
+  margin-left: calc(-1 * var(--sidebar-width) - 1px);
+}
+#app.sidebar-collapsed #sidebar-resizer {
+  pointer-events: none;
+  opacity: 0;
+}
+
+#sidebar-toggle {
+  /* Right-aligned in the sidebar's top strip, tracking the live resize
+     width; collapsing slides it to the window's top-left corner in step
+     with the departing panel. Must remain clickable inside the draggable
+     title-bar strip. */
+  position: fixed;
+  top: 7px;
+  left: calc(var(--sidebar-width) - 36px);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  transition: left 0.22s ease;
+}
+/* While the resizer drags, track the pointer 1:1 instead of easing after it */
+body.sidebar-resizing #sidebar-toggle { transition: none; }
+/* Collapsed: dock at the top-left. macOS (hiddenInset) has the traffic
+   lights in the corner itself, so land just right of them; Windows/Linux
+   keep their native title bar above the page, so the corner is free. */
+body:has(#app.sidebar-collapsed) #sidebar-toggle { left: 10px; }
+body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px / var(--ui-scale)); }
+
+/* Visually hidden, still read by assistive tech */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+#sidebar-resizer {
+  width: 4px;
+  cursor: col-resize;
+  background: transparent;
+  margin-left: -2px;
+  z-index: 2;
+}
+#sidebar-resizer:hover { background: var(--accent); opacity: 0.5; }
+
+#sidebar-search { padding: 0 var(--scrollbar) 6px 8px; }
+#sidebar-search input { background: transparent; }
+#sidebar-search input:focus { background: var(--bg-input); }
+
+/* The scrollbar's room is always kept, on the right: rows end where the
+   search box and the nav button end, with or without a scrollbar */
+#sidebar-list { flex: 1; overflow-y: auto; padding: 0 0 0 8px; scrollbar-gutter: stable; }
+
+.sidebar-section-title {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 14px 8px 4px;
+}
+
+.conv-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-dim);
+}
+.conv-row:hover { background: var(--bg-hover); color: var(--text); }
+.conv-row.selected { background: var(--bg-hover); color: var(--text); }
+.conv-name {
+  flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+
+/* Row status: streaming dots while a response generates, accent dot for an
+   unopened reply. */
+.conv-indicator { flex-shrink: 0; display: inline-flex; align-items: center; }
+.conv-indicator .streaming-dots { padding: 0; }
+.conv-indicator .streaming-dots span { width: 4px; height: 4px; }
+.unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+
+#sidebar-nav {
+  padding: 6px var(--scrollbar) 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-btn {
+  background: none; border: none;
+  display: flex; align-items: center; gap: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.nav-btn:hover { background: var(--bg-hover); color: var(--text); }
+/* Emphasis by color/background only — a weight change reflows the neighbours */
+.nav-btn.active { color: var(--text); background: var(--bg-hover); }
+#sidebar-nav .nav-btn { white-space: nowrap; padding: 7px 8px; }
+#sidebar-nav .nav-btn span { display: inline-flex; flex-shrink: 0; }
+
+/* ------------------------------------------------------------------- Main */
+
+#main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: calc(100 * var(--vh));
+}
+
+.empty-state {
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  height: 100%; gap: 12px;
+  color: var(--text-dim);
+  text-align: center;
+}
+.empty-state h2 { color: var(--text); font-size: 18px; }
+
+/* ------------------------------------------------------------------- Chat */
+
+#chat-root { display: flex; flex-direction: column; height: calc(100 * var(--vh)); position: relative; }
+
+/* The toolbar sits in the window's title strip: a press on its empty parts
+   moves the window, its controls stay clickable (shell.js). */
+.chat-toolbar {
+  display: flex; align-items: center; gap: 4px;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 12px 0 18px;
+  transition: padding-left 0.22s ease;
+}
+/* Sidebar hidden: clear the toggle docked in the corner (and, on macOS, the
+   traffic lights beside it) */
+#app.sidebar-collapsed .chat-toolbar { padding-left: 46px; }
+body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: calc(80px / var(--ui-scale) + 36px); }
+#app:not(.sidebar-collapsed) .toolbar-new { display: none; }
+.chat-toolbar .chat-title {
+  /* Never squeezed to nothing by the controls on the right */
+  flex: 1; min-width: 72px;
+  display: flex; align-items: baseline; gap: 10px;
+  white-space: nowrap; overflow: hidden;
+}
+/* When the toolbar runs out of room the counts give way first, then the
+   model name, and the title last */
+.chat-title-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
+.chat-toolbar .chat-meta {
+  font-size: 11px;
+  color: var(--text-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 0 1000 auto; min-width: 0;
+}
+.chat-meta .meta-link { cursor: pointer; text-decoration: underline dotted; }
+.chat-meta .meta-link:hover { color: var(--text); }
+.chat-toolbar .model-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--text-dim);
+  background: none;
+  border: none;
+  height: 26px; padding: 0 8px; border-radius: 6px;
+  max-width: 260px;
+  min-width: 64px;
+  flex: 0 4 auto;
+  margin-right: 4px;
+  cursor: pointer;
+}
+.model-chip-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-toolbar .model-chip:hover { background: var(--bg-hover); color: var(--text); }
+
+#scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  margin-left: -16px;
+  bottom: 96px;
+  width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 50%;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(6px);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 3;
+}
+#scroll-bottom-btn.visible { opacity: 1; pointer-events: auto; transform: translateY(0); }
+#scroll-bottom-btn:hover { color: var(--text); background: var(--bg-hover); }
+
+#messages {
+  flex: 1;
+  overflow-y: auto;
+  /* Room for the scrollbar is kept on both sides, so the reading column stays
+     centred over the composer when the conversation starts to scroll */
+  scrollbar-gutter: stable both-edges;
+  padding: 12px 20px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A message is its text and, under it, a quiet row of actions. No avatars
+   and no name line: your own messages sit in a bubble on the right, replies
+   are plain text across the column. */
+.msg {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  max-width: var(--column);
+  width: 100%;
+  margin: 0 auto;
+  /* Messages must never be squeezed by the flex column — the container
+     scrolls instead. Without this, content-visibility's size containment
+     lets messages collapse when the window is short. */
+  flex-shrink: 0;
+  /* Skip layout/paint for offscreen messages — keeps long chats smooth */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 90px;
+}
+.msg-body { min-width: 0; max-width: 100%; width: 100%; }
+.msg.user { align-items: flex-end; }
+.msg.user .msg-body {
+  width: auto;
+  max-width: 82%;
+  background: var(--user-bubble);
+  border-radius: 16px;
+  padding: 8px 14px;
+}
+/* Where a search hit or a recalled passage lands: a ring around the message,
+   clear of its text, that fades out. The ring lies outside the message's box,
+   where the paint containment of content-visibility would cut it off, so the
+   message gives up that one containment for the moment. It keeps layout
+   containment: without it the message's visually hidden labels (.sr-only,
+   absolutely positioned) answer to #chat-root instead, escape the message
+   list's scrolling and make the whole window scrollable. */
+.msg.jump-target { content-visibility: visible; contain: layout style; }
+.msg.jump-target .msg-body {
+  border-radius: 10px;
+  outline: 2px solid var(--accent);
+  outline-offset: 6px;
+  animation: jump-ring 1.6s ease-out forwards;
+}
+.msg.jump-target.user .msg-body { border-radius: 16px; outline-offset: 3px; }
+@keyframes jump-ring { 0%, 65% { outline-color: var(--accent); } 100% { outline-color: transparent; } }
+/* Editing takes the full column, whoever wrote the message */
+.msg .msg-body:has(.msg-edit-area) { width: 100%; max-width: 100%; background: none; padding: 0; }
+.msg:has(.msg-edit-area) .msg-footer { display: none; }
+.msg-footer {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 26px;
+  margin-top: 2px;
+}
+.msg-time { font-size: 10.5px; color: var(--text-faint); }
+/* What a reply was given from memory: earlier conversations and documents */
+.msg-sources {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.msg-source {
+  display: inline-flex; align-items: center; gap: 4px;
+  max-width: 240px;
+  padding: 2px 7px;
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+.msg-source > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.msg-source { cursor: pointer; }
+button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
+.msg-actions { display: flex; gap: 1px; }
+.msg-actions, .msg-time, .swipe-bar.solo {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.msg:hover :is(.msg-actions, .msg-time, .swipe-bar.solo) { opacity: 1; }
+.msg-footer .btn-icon { height: 22px; min-width: 22px; padding: 0 4px; }
+
+.msg-content {
+  font-size: var(--chat-font-size);
+  line-height: 1.55;
+  color: var(--chat-text);
+  word-wrap: break-word;
+}
+.msg-content p + p { margin-top: 8px; }
+.msg-content em { font-style: italic; }
+.msg-content code {
+  background: var(--bg-input);
+  padding: 1px 5px; border-radius: 4px;
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 0.9em;
+}
+.msg-content pre {
+  background: var(--bg-input);
+  padding: 10px 12px; border-radius: 8px;
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.msg-content pre code { background: none; padding: 0; }
+.msg-content blockquote {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  color: var(--text-dim);
+  margin: 6px 0;
+}
+.msg-content h1, .msg-content h2, .msg-content h3, .msg-content h4 { margin: 10px 0 4px; }
+.msg-content ul, .msg-content ol { padding-left: 22px; margin: 6px 0; }
+/* A list inside a list item is part of that item, not a block of its own */
+.msg-content li > ul, .msg-content li > ol { margin: 2px 0; }
+.msg-content hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+
+.swipe-bar {
+  display: flex; align-items: center; gap: 2px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-edit-area textarea { width: 100%; min-height: 90px; font-size: var(--chat-font-size); }
+/* The footer is hidden while editing: keep the next message off the buttons */
+.msg-edit-actions { display: flex; gap: 6px; justify-content: flex-end; margin: 6px 0 12px; }
+
+.streaming-dots { display: inline-flex; gap: 3px; padding: 4px 0; }
+.streaming-dots span:not(.sr-only) {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: var(--text-dim);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.streaming-dots span:nth-child(2) { animation-delay: 0.2s; }
+.streaming-dots span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
+
+/* Composer: one card in the reading column holding the staged attachments,
+   the input and its buttons */
+#composer-dock {
+  width: 100%;
+  /* Same side room as #messages: its padding plus its scrollbar gutter */
+  max-width: calc(var(--column) + 2 * (20px + var(--scrollbar)));
+  margin: 0 auto;
+  padding: 0 calc(20px + var(--scrollbar));
+  flex-shrink: 0;
+  position: relative;
+}
+.composer {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 5px;
+  cursor: text;
+  transition: border-color 0.12s;
+}
+.composer:focus-within { border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+#chat-input-bar {
+  display: flex;
+  gap: 2px;
+  align-items: flex-end;
+}
+#chat-input {
+  flex: 1;
+  max-height: calc(50 * var(--vh)); /* the JS auto-grow enforces the effective cap */
+  min-height: 38px;
+  overflow-y: auto;
+  resize: none; /* height is managed by auto-grow + the drag handle */
+  background: none;
+  border: 1px solid transparent; /* keeps the box the auto-grow measures */
+  /* Whole-pixel line box: a fractional one leaves the auto-grown height a
+     hair short and shows a scrollbar on a single line */
+  padding: 8px 6px;
+  line-height: 20px;
+  font-size: var(--chat-font-size);
+}
+#chat-input:focus { border-color: transparent; }
+#input-resizer {
+  position: absolute;
+  top: -2px; left: calc(34px + var(--scrollbar)); right: calc(34px + var(--scrollbar));
+  height: 6px;
+  cursor: row-resize;
+  z-index: 3;
+  border-radius: 3px;
+}
+#input-resizer:hover { background: var(--accent); opacity: 0.5; }
+.input-hint {
+  font-size: 10.5px; line-height: 13px;
+  height: 21px;
+  color: var(--text-faint);
+  padding: 3px 8px 0;
+  text-align: right;
+}
+#draft-tokens { white-space: nowrap; }
+
+.error-banner {
+  max-width: var(--column); margin: 6px auto; width: 100%;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border: 1px solid var(--danger);
+  color: var(--danger);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+}
+/* The message takes the room; its buttons stay together at the end */
+:is(.error-banner, .notice-banner) > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* Above the message list (not inside it): keep the list's side room */
+#chat-root > .notice-banner { width: calc(100% - 2 * (20px + var(--scrollbar))); }
+.notice-banner {
+  max-width: var(--column); margin: 6px auto; width: 100%;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid var(--accent);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-size: 12.5px;
+  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+}
+
+/* ----------------------------------------------------------------- Forms */
+
+.form-row { margin-bottom: 14px; }
+.form-row label {
+  display: block;
+  font-size: 12px; font-weight: 600;
+  color: var(--text-dim);
+  margin-bottom: 5px;
+}
+.form-row .hint { font-size: 11px; color: var(--text-faint); margin-top: 4px; }
+.form-inline { display: flex; gap: 10px; align-items: center; }
+.sign-in-control { margin-bottom: 14px; }
+.sign-in-control .hint { font-size: 11px; color: var(--text-faint); margin-top: 4px; }
+.form-inline label { margin: 0; }
+/* A checkbox and its caption on one centre line (the caption is a bare text
+   node; the checkbox brings its own right margin) */
+.form-row label.form-inline { display: flex; gap: 0; }
+
+.slider-row { display: flex; align-items: center; gap: 10px; }
+.slider-row input[type='number'] { width: 84px; flex-shrink: 0; }
+
+/* Combobox: input with an in-app suggestion menu (replaces native datalist) */
+.combo { position: relative; width: 100%; }
+.form-inline .combo { flex: 1; min-width: 0; }
+.combo-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0; right: 0;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.4);
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 4px;
+  z-index: 60;
+}
+.combo-item {
+  padding: 6px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.combo-item:hover, .combo-item.hilite { background: var(--bg-hover); }
+.combo-title {
+  font-size: 12.5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.combo-sub {
+  font-size: 11px; color: var(--text-faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.combo-empty { padding: 8px 10px; font-size: 12px; color: var(--text-faint); }
+
+.settings-layout { display: flex; height: calc(100 * var(--vh)); }
+.settings-nav {
+  width: 185px; flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  padding: 52px 8px 8px;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.settings-content { flex: 1; overflow-y: auto; padding: 52px 30px 40px; }
+.settings-content section { max-width: 640px; }
+/* Explanatory paragraphs: quieter than the controls they explain */
+.settings-content p.hint, .modal-box p.hint { color: var(--text-dim); line-height: 1.45; }
+.settings-content h2 { font-size: 17px; margin-bottom: 16px; }
+.settings-content h3 {
+  font-size: 13px; margin: 22px 0 10px;
+  color: var(--text-dim);
+  text-transform: uppercase; letter-spacing: 0.05em; font-size: 11.5px;
+}
+
+.card {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+
+.mode-badge {
+  font-size: 10px;
+  background: var(--accent);
+  color: var(--accent-text);
+  padding: 2px 7px;
+  border-radius: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* ---------------------------------------------------------------- Modals */
+
+.modal-overlay {
+  position: fixed; inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex; align-items: center; justify-content: center;
+  z-index: 100;
+}
+.modal-box {
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  width: 92%;
+  max-height: calc(84 * var(--vh));
+  overflow-y: auto;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+}
+/* The box is focused programmatically for the focus trap — no ring on the
+   container itself; interactive children keep theirs */
+.modal-box:focus, .modal-box:focus-visible { outline: none; }
+.modal-box h2 { font-size: 16px; margin-bottom: 14px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+/* A dialog title with a control at the far end of its line */
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.modal-box .modal-head h2 { margin-bottom: 0; }
+.confirm-message { line-height: 1.5; }
+
+.list-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.list-row:hover { background: var(--bg-hover); }
+/* A row that is not itself a control (its buttons are) */
+/* Flush with the text and buttons around it: there is no hover plate to pad */
+.list-row.static { cursor: default; color: var(--text-dim); padding: 7px 0; }
+.list-row.static:hover { background: none; }
+.list-row.static .list-title { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Keyboard-operable rows/cards (role=button) get the accent ring */
+.conv-row:focus-visible, .list-row:focus-visible {
+  outline: 1.5px solid var(--accent);
+  outline-offset: -1px;
+}
+.list-row .list-main { flex: 1; min-width: 0; }
+.list-row .list-title { font-weight: 600; }
+.list-row .list-sub { font-size: 11.5px; color: var(--text-dim); }
+
+/* ----------------------------------------------------------------- Toast */
+
+#toast {
+  position: fixed;
+  bottom: 22px; left: 50%;
+  transform: translate(-50%, 12px);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 18px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  pointer-events: none;
+  transition: all 0.18s ease;
+  z-index: 200;
+  max-width: calc(70 * var(--vw));
+}
+#toast.visible { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; cursor: pointer; }
+#toast.toast-error { border-color: var(--danger); color: var(--danger); }
+#toast.toast-ok { border-color: var(--ok); }
+
+/* --------------------------------------------------------------- Tooltip */
+
+/* Hover text for controls (tooltips.js): the inverse of the page, so it reads
+   as a label lying on top of it rather than as part of it */
+.tooltip {
+  position: fixed;
+  z-index: 300;
+  max-width: 300px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 11.5px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+}
+
+/* -------------------------------------------------------- Update banner */
+
+.update-banner {
+  position: fixed;
+  top: 46px; left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg-raised);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 8px 14px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  z-index: 200;
+  max-width: calc(90 * var(--vw));
+}
+.update-banner-close {
+  display: inline-flex;
+  align-items: center;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  padding: 0 2px;
+}
+.update-banner-close:hover { color: var(--text); }
+
+/* --------------------------------------------------------------- Dev log */
+
+.devlog {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 11px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 8px;
+  user-select: text;
+}
+.devlog .log-REQ { color: var(--info); }
+.devlog .log-RES { color: var(--ok); }
+.devlog .log-ERR { color: var(--danger); }
+.devlog .log-INFO { color: var(--text-dim); }
+.devlog div { white-space: pre-wrap; word-break: break-all; margin-bottom: 3px; }
+
+/* --------------------------------------------------------------- Search */
+
+/* Fixed floor so the dialog doesn't jump when "No matches." replaces a list */
+.search-results { min-height: 160px; max-height: calc(50 * var(--vh)); overflow-y: auto; margin-top: 10px; }
+.search-snippet mark { background: var(--mark-bg); color: var(--mark-text); border-radius: 2px; }
+
+::-webkit-scrollbar { width: var(--scrollbar); height: var(--scrollbar); }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ------------------------------------------------------ Attachments & images */
+
+#attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 5px 2px;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  /* A tint of the text colour: shows on the composer and on a message bubble,
+     in both themes */
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  max-width: 260px;
+}
+.chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip-remove {
+  display: inline-flex;
+  background: none;
+  border: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  padding: 1px;
+  border-radius: 4px;
+}
+.chip-remove:hover { color: var(--danger); }
+/* Bottom-anchored beside the auto-growing input; 38px matches the input's
+   single-line height so the icons center on it until it grows */
+.attach-btn, .send-btn { align-self: flex-end; height: 38px; min-width: 34px; border-radius: 9px; }
+.attach-btn.btn-text, .send-btn.btn-text { height: 30px; margin-bottom: 4px; }
+/* Send is the one filled control on the screen */
+.send-btn { width: 34px; height: 34px; margin: 2px; background: var(--accent); color: var(--accent-text); }
+.send-btn:hover { background: var(--accent-hover); color: var(--accent-text); }
+.send-btn.btn-text { width: auto; border-color: transparent; background: var(--accent); }
+.send-btn.btn-text:hover { background: var(--accent-hover); }
+.send-btn.stop { background: var(--text); color: var(--bg); }
+.send-btn.stop:hover { background: var(--text-dim); color: var(--bg); }
+.img-toggle.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-hover);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  /* A file chip beside an image keeps its own height */
+  align-items: flex-end;
+  gap: 8px;
+  margin: 6px 0;
+}
+.msg-attachment-img {
+  max-width: 320px;
+  max-height: 260px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+  object-fit: cover;
+}
+.image-viewer {
+  max-width: 100%;
+  max-height: calc(78 * var(--vh));
+  border-radius: 8px;
+  display: block;
+  margin: 0 auto;
+}
+
+/* ------------------------------------------------------- Conversation list */
+
+.new-chat-btn {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  background: none;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.new-chat-btn:hover { background: var(--bg-hover); }
+
+.msg-attachment-frame { position: relative; display: inline-block; }
+.img-save-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.msg-attachment-frame:hover .img-save-btn,
+.msg-attachment-frame:focus-within .img-save-btn { opacity: 1; }
+.image-viewer-box { text-align: center; }
+
+/* --------------------------------------------- Chat tools & onboarding */
+
+.btn-icon.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent-hover);
+}
+
+/* Onboarding wizard provider choices (buttons styled as list rows) */
+.onboarding-provider {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  margin-bottom: 8px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+.onboarding-provider:hover { border-color: var(--accent); background: var(--bg-hover); }
+
+/* Message actions stay reachable by keyboard, not just hover */
+.msg:focus-within :is(.msg-actions, .msg-time, .swipe-bar.solo) { opacity: 1; }
+
+/* --------------------------- Markdown upgrades: links, tables, code blocks */
+
+:root {
+  --tok-comment: light-dark(#8a8a96, #6f7487);
+  --tok-string: light-dark(#3e7d3e, #93c584);
+  --tok-number: light-dark(#a15c0d, #d8a05f);
+  --tok-keyword: light-dark(#5a4bbf, #8d80e5);
+}
+
+.md-link { color: var(--accent-hover); text-decoration: none; }
+.md-link:hover { text-decoration: underline; }
+
+.md-table-wrap { overflow-x: auto; margin: 6px 0; }
+.md-table { border-collapse: collapse; font-size: 0.95em; }
+.md-table th, .md-table td { border: 1px solid var(--border); padding: 5px 10px; text-align: left; }
+.md-table th { background: var(--bg-raised); font-weight: 600; }
+.md-table .md-center { text-align: center; }
+.md-table .md-right { text-align: right; }
+
+.msg-content .md-code {
+  margin: 8px 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.md-code-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 3px 8px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+.md-code-lang { font-size: 11px; color: var(--text-faint); text-transform: lowercase; }
+.md-code-copy {
+  border: none; background: none;
+  color: var(--text-dim);
+  font-size: 11px; cursor: pointer;
+  padding: 2px 6px; border-radius: 4px;
+}
+.md-code-copy:hover { background: var(--bg-hover); color: var(--text); }
+.md-code-copy.copied { color: var(--ok); }
+.msg-content .md-code pre { margin: 0; border-radius: 0; }
+
+.tok-comment { color: var(--tok-comment); font-style: italic; }
+.tok-string { color: var(--tok-string); }
+.tok-number { color: var(--tok-number); }
+.tok-keyword { color: var(--tok-keyword); }
+
+/* Right-click context menu (sidebar rows) */
+.ctx-menu {
+  position: fixed;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px;
+  z-index: 150;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
+  min-width: 160px;
+}
+.ctx-menu-item {
+  padding: 7px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12.5px;
+}
+.ctx-menu-item:hover, .ctx-menu-item:focus { background: var(--bg-hover); outline: none; }
+.ctx-menu-item.danger { color: var(--danger); }
+
+/* CJK line breaking: strict rules keep small kana / punctuation off line
+   starts; long CJK runs break per character instead of overflowing. */
+html[lang^='zh'] .msg-content,
+html[lang^='ja'] .msg-content {
+  line-break: strict;
+}
+
+/* Reasoning-model thinking: collapsible block above the reply, session-only.
+   Open while the model thinks with no visible content yet. */
+.thinking-block {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.thinking-block summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-faint);
+}
+.thinking-block summary:hover {
+  color: var(--text-dim);
+}
+.thinking-text {
+  white-space: pre-wrap;
+  font-style: italic;
+  max-height: 200px;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding: 4px 10px;
+  border-left: 2px solid var(--border);
+}
+
+/* Reduced motion — kept at the end of the file so it wins the cascade over
+   every transition/animation declared above at equal specificity */
+@media (prefers-reduced-motion: reduce) {
+  #sidebar { transition: none; }
+  #sidebar-toggle { transition: none; }
+  .chat-toolbar, .composer { transition: none; }
+  #scroll-bottom-btn, .msg-actions, .msg-time, .swipe-bar.solo, #toast, .img-save-btn { transition: none; }
+  .streaming-dots span:not(.sr-only) { animation: none; opacity: 0.6; }
+  .msg.jump-target .msg-body { animation: none; }
+}
