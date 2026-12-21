@@ -169,6 +169,27 @@ jobs:
 
       - run: npm test
 
+      # Signing prints the certificate's name, which is a person's name, and
+      # this log is public. APPLE_SIGNER_NAME holds it as the certificate
+      # spells it; it is masked as written, in capitals (the certificate's
+      # organization field), and word by word.
+      - name: Keep the certificate's name out of the log
+        shell: bash
+        env:
+          SIGNER: ${{ secrets.APPLE_SIGNER_NAME }}
+        run: |
+          if [ -z "$SIGNER" ]; then
+            echo "::error::APPLE_SIGNER_NAME is not set: the build log would show the certificate's name"
+            exit 1
+          fi
+          upper=$(printf '%s' "$SIGNER" | tr '[:lower:]' '[:upper:]')
+          echo "::add-mask::$SIGNER"
+          echo "::add-mask::$upper"
+          # A word of one or two letters would blank out half the log
+          for word in $SIGNER $upper; do
+            if [ "${#word}" -ge 3 ]; then echo "::add-mask::$word"; fi
+          done
+
       # The secrets keep the names they had under electron-builder. CSC_LINK
       # is the Developer ID certificate as a base64-encoded .p12.
       - name: Build (signed + notarized)

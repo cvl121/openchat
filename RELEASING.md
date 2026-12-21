@@ -88,7 +88,11 @@ Two things are signed, with different keys, both secrets of the
   download the next version by hand.
 - **The Developer ID certificate** signs and notarizes the macOS app:
   `CSC_LINK` (the certificate as a base64-encoded `.p12`), `CSC_KEY_PASSWORD`,
-  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Windows and
+  `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`. Signing prints
+  the certificate's name into the build log, which is public:
+  `APPLE_SIGNER_NAME` holds that name as the certificate spells it (what
+  stands between `Developer ID Application: ` and the team id), and the job
+  masks it before it builds, and stops if the secret is missing. Windows and
   Linux installers carry no code signature.
 
 ## Notes
