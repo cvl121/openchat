@@ -7,6 +7,7 @@
 // and fall back to English.
 import { compareVersions } from './version.js';
 
+/** The release notes, newest first: [{ version, items: { en: [string], es?, 'zh-CN'?, ja? } }]. */
 export const WHATS_NEW = [
   {
     version: '0.10.0',

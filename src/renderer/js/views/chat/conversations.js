@@ -1,11 +1,22 @@
-// Conversations as a set: the list, and opening, creating, deleting and
-// renaming one. Everything here ends in a repaint of the chat view or the
+// Conversations as a set: the list, and opening, creating, deleting,
+// renaming and exporting one. Everything here ends in a repaint of the chat view or the
 // sidebar, asked for through session.js's hooks.
+//
+// Whoever puts another conversation on screen does it with session.js's
+// `setCurrentChat` and sets `state.view` to 'chat'.
+//
+// Deleting has three steps, each a function: `dropFromMemory` (the run, the
+// background requests, the per-conversation state), `deleteConversationFile`
+// (that, and the file), and `deleteConversation`, the one the controls call
+// (that, the pin, the list, and what is shown next).
 
-import { toast } from '../../util.js';
-import { state, convKey, runFor, runForChat, clearUnread, userName, devLog, scheduleSettingsSave } from '../../state.js';
+import { toast } from '../../toast.js';
+import { state, convKey, userName, scheduleSettingsSave } from '../../state.js';
+import { runFor, runForChat } from '../../runs.js';
+import { clearUnread } from '../../unread.js';
+import { devLog } from '../../devLog.js';
 import { t } from '../../../../shared/i18n.js';
-import { hooks, nextSelection, isLatestSelection, isCurrentConversation, isDeleted, markDeleted, unmarkDeleted, inlineEditOpen, updateChatTitleInPlace } from './session.js';
+import { hooks, setCurrentChat, nextSelection, isLatestSelection, isCurrentConversation, isDeleted, markDeleted, unmarkDeleted, inlineEditOpen, updateChatTitleInPlace } from './session.js';
 import { cancelOneShots } from './oneShot.js';
 import { persistChatMetadata } from './store.js';
 
@@ -15,7 +26,7 @@ import { persistChatMetadata } from './store.js';
  * aborted llm:error event no-ops instead of persisting into (and thereby
  * resurrecting) the deleted file.
  */
-export function forgetChat(file) {
+function dropFromMemory(file) {
   markDeleted(file);
   const run = runFor(file);
   if (run) {
@@ -28,12 +39,12 @@ export function forgetChat(file) {
   clearUnread(file);
 }
 
-// Newest list request: replies can come back out of order (every finished
+// Newest list request: answers can come back out of order (every finished
 // reply, rename and delete asks for the list), and an older one must not
-// overwrite a newer one.
+// overwrite a newer one. A sequence token: see session.js.
 let conversationsSeq = 0;
 
-/** Reload the sidebar's conversation list. */
+/** Load the conversation list again into `state.conversations` and repaint the sidebar. */
 export async function refreshConversations() {
   const seq = ++conversationsSeq;
   const list = await window.tavern.chats.list();
@@ -84,8 +95,7 @@ export async function openConversation(file, token = nextSelection()) {
   if (!wasDeletedBefore && isDeleted(file)) return false;
   if (wasDeletedBefore) unmarkDeleted(file);
   if (!isLatestSelection(token) || state.view !== 'chat') return false;
-  state.currentChat = loaded;
-  state.undoStack = [];
+  setCurrentChat(loaded);
   clearUnread(file);
   hooks.renderChat({ scrollBottom: true });
   hooks.renderSidebar();
@@ -106,8 +116,7 @@ export async function newChat({ token = nextSelection() } = {}) {
   }
   const created = await window.tavern.chats.create(userName());
   if (!isLatestSelection(token) || state.view !== 'chat') return; // user switched elsewhere while the file was created
-  state.currentChat = created;
-  state.undoStack = [];
+  setCurrentChat(created);
   await refreshConversations(); // the new conversation joins the list
   if (!isLatestSelection(token) || state.view !== 'chat') return;
   hooks.renderChat({ scrollBottom: true });
@@ -118,10 +127,10 @@ export async function newChat({ token = nextSelection() } = {}) {
  * Resolves to whether the file is gone. When the delete fails the
  * conversation is still on disk and has to stay writable: left marked as
  * deleted, every message sent in it from then on would be dropped without a
- * word (see saveChat).
+ * word (see store.js's `guardedWrite`).
  */
-async function removeConversation(file) {
-  forgetChat(file);
+async function deleteConversationFile(file) {
+  dropFromMemory(file);
   try {
     await window.tavern.chats.delete(file);
     return true;
@@ -140,7 +149,7 @@ async function removeConversation(file) {
  * Resolves to whether it was deleted.
  */
 export async function deleteConversation(file) {
-  if (!(await removeConversation(file))) return false;
+  if (!(await deleteConversationFile(file))) return false;
   const pins = state.settings.pinnedConversations;
   if (pins?.includes(file)) {
     state.settings.pinnedConversations = pins.filter((f) => f !== file);
@@ -157,6 +166,21 @@ export async function deleteConversation(file) {
     else await newChat();
   }
   return true;
+}
+
+/**
+ * Export a conversation to a file the user chooses, as 'markdown' or 'jsonl',
+ * and confirm it with the toast `doneKey` names (a locale key: the sidebar
+ * and the History dialog word it differently). Cancelling the file dialog
+ * exports nothing and says nothing; a failure is reported.
+ */
+export async function exportConversation(file, format, doneKey) {
+  try {
+    const saved = await window.tavern.chats.export(file, format);
+    if (saved) toast(t(doneKey), 'ok');
+  } catch (err) {
+    toast(t('common.exportFailed', { msg: err.message }), 'error');
+  }
 }
 
 /** Give a conversation a title (the sidebar's Rename, and the automatic title). */

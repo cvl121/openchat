@@ -1,6 +1,7 @@
 // Provider registry shared by the Rust side (request building in src-tauri/crates/llm)
-// and the renderer (labels, defaults, key links in state.js). One table so
-// the two sides can't drift apart.
+// and the page (labels, defaults, key links, through config.js). One table so
+// the two sides can't drift apart: the Rust build reads this file
+// (src-tauri/crates/core/build.rs).
 //
 // Fields: label (UI name), baseURL (Rust-side default endpoint),
 // requiresKey (what the UI must collect before sending), defaultModel,
@@ -12,6 +13,7 @@
 // settings group instead), pdfInput (attached PDFs are sent to the model as
 // files; elsewhere the model only learns the file's name).
 
+/** The providers reached over an API, by id, in the order the pickers list them. */
 export const PROVIDERS = {
   openrouter: {
     label: 'OpenRouter',
@@ -76,7 +78,7 @@ export function imageProviderIds() {
   return Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].imageGen);
 }
 
-// --- NovelAI image options (shared by the Images settings page and llm.js) --
+// --- NovelAI image options (shared by Settings → Images and src-tauri/crates/llm) --
 
 /**
  * Canvas presets, id → pixels (all multiples of 64, as the API requires).
@@ -104,7 +106,9 @@ export const NOVELAI_SAMPLERS = {
   k_dpmpp_sde: 'DPM++ SDE',
 };
 
+/** The range of the steps setting. */
 export const NOVELAI_STEPS = { min: 1, max: 50 };
+/** The range of the prompt guidance (scale) setting. */
 export const NOVELAI_SCALE = { min: 0, max: 10 };
 
 /** Settings defaults — the NovelAI web app's own. */

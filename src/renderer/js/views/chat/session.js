@@ -1,25 +1,41 @@
-// What the modules of the chat view share: which conversation is on screen,
-// and the state kept per conversation that is not part of the conversation
-// itself (its unsent draft, its notice, whether its next message goes to the
+// What the modules of the chat view share: which conversation is on screen
+// (and the one way to change it, `setCurrentChat`), and the state kept per
+// conversation that is not part of the conversation itself (its unsent draft,
+// its staged attachments, its notice, whether its next message goes to the
 // image model, whether it was deleted this session).
 //
 // This is the bottom layer of views/chat/: it imports none of the others.
 // What it needs from above (a repaint, the sidebar, Settings) it is lent as
 // `hooks`, which chat.js fills in at startup; that is what lets every other
 // module ask for a repaint without importing the code that paints.
+//
+// Everything kept per conversation is keyed by `convKey(file)` (state.js) and
+// lives in memory only: it is gone when the app closes.
 
-import { IS_MAC } from '../../util.js';
-import { state, convKey, imageGenAvailable } from '../../state.js';
+import { state, convKey } from '../../state.js';
+import { imageGenAvailable } from '../../config.js';
+
+/** @typedef {import('../../model.js').Conversation} Conversation */
+/** @typedef {import('../../model.js').Attachment} Attachment */
+/** @typedef {import('../../model.js').Notice} Notice */
 
 /**
- * Lent by the layers above (see initChat in chat.js):
- * renderChat(opts) repaints the conversation; jumpToMessage(index) scrolls to
- * a message and marks it; renderSidebar() repaints the sidebar;
- * openSettings(section) shows a Settings section.
+ * Lent by the layers above:
+ * renderChat(opts) repaints the conversation (see renderChat in chat.js);
+ * jumpToMessage(index) scrolls to a message and marks it;
+ * scrollToBottom(force) scrolls the message list to its end, without `force`
+ * only while the view is following the newest message; renderSidebar()
+ * repaints the sidebar; openSettings(section) shows a Settings section.
+ *
+ * Until `initChat` (chat.js) has run, at startup, each of them does nothing:
+ * there is no view yet to repaint. `initChat` puts the real functions in
+ * place, once: renderChat, jumpToMessage and scrollToBottom are chat.js's
+ * own, renderSidebar and openSettings are lent by app.js.
  */
 export const hooks = {
   renderChat: () => {},
   jumpToMessage: () => {},
+  scrollToBottom: () => {},
   renderSidebar: () => {},
   openSettings: () => {},
 };
@@ -29,42 +45,86 @@ export function rerender(chat, options) {
   if (isOnScreen(chat)) hooks.renderChat(options);
 }
 
-// Opening a conversation is asynchronous and the user can ask for another one
-// meanwhile. Each request takes a token; one that finds a newer token when it
-// comes back from an await gives way.
+// --- The sequence token ---------------------------------------------------------
+// The guard against a stale answer, used wherever the page asks for something
+// asynchronously and may ask again before the answer is back: a counter is
+// raised for every request, the request keeps the value it got (its token),
+// and when it comes back from an await it compares. A request that finds the
+// counter has moved on was overtaken and gives way without touching anything.
+//
+// Here it guards which conversation is on screen: opening one is asynchronous
+// and the user can ask for another meanwhile. The same pattern, each with a
+// counter of its own, guards the conversation list (conversations.js), the
+// search dialog's results (dialogs/search.js), the first-run setup's steps
+// (onboarding.js), the model lists and the balance in Settings (settings.js), and
+// the scroll position a repaint holds (chat.js `settleSeq`).
 let selectionSeq = 0;
+/** Take a token for a request to put a conversation on screen. Every later request outdates it. */
 export function nextSelection() {
   return ++selectionSeq;
 }
+/** Whether no other conversation was asked for since `token` was taken. Ask again after every await. */
 export function isLatestSelection(token) {
   return token === selectionSeq;
 }
 
-// Unsent input, kept per conversation so switching away and back never loses
-// a draft (and never leaks one into another conversation). In-memory only.
-export const chatDrafts = new Map(); // convKey -> {value, selStart, selEnd}
+/**
+ * Make `chat` the conversation on screen. The undo stack goes with the
+ * conversation that was there, so it is emptied. Changes the data only: the
+ * caller repaints (and, opening a conversation, clears its unread flag).
+ * @param {Conversation} chat
+ */
+export function setCurrentChat(chat) {
+  state.currentChat = chat;
+  state.undoStack = [];
+}
 
+// Unsent input, kept per conversation so switching away and back never loses
+// a draft (and never leaks one into another conversation).
+const chatDrafts = new Map(); // convKey -> {value, selStart, selEnd}
+
+/**
+ * Remember what is typed in `input` (the chat input: its text and cursor) as
+ * the draft of the conversation `key`; an empty input forgets the draft.
+ * renderChat rebuilds the input from this on every repaint.
+ */
 export function stashDraft(key, input) {
   if (input.value) chatDrafts.set(key, { value: input.value, selStart: input.selectionStart, selEnd: input.selectionEnd });
   else chatDrafts.delete(key);
 }
 
-// Stop reasons that mean "truncated by the max-tokens limit" per provider
-export const LENGTH_REASONS = new Set(['length', 'max_tokens', 'MAX_TOKENS']);
+/** The draft of the conversation `key` ({value, selStart, selEnd}), or null when it has none. */
+export function draftFor(key) {
+  return chatDrafts.get(key) ?? null;
+}
 
-// Stop reasons that mean "the provider would not answer this" per provider
-export const BLOCKED_REASONS = new Set([
-  'refusal', 'content_filter', 'SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII', 'IMAGE_SAFETY',
-]);
+/** Forget the draft of the conversation `key` (its text was sent). */
+export function clearDraft(key) {
+  chatDrafts.delete(key);
+}
 
-export const newMessages = new WeakSet(); // messages not yet on disk → append instead of rewrite
+/**
+ * The messages that are in memory and not yet in the conversation's file: a
+ * reply from the moment it is added to the conversation until it has
+ * finished. Such a message is saved by appending it; store.js says what
+ * follows from that.
+ */
+export const newMessages = new WeakSet();
 
-// Per-conversation notices (error banner, finish reason, trimmed count, image
-// config for Retry), keyed by convKey. A background run's error must not
-// bleed into the conversation on screen; it surfaces when its own
-// conversation is opened.
-const chatNotices = new Map(); // convKey -> {error, finishReason, trimmed, imageTurn}
+// What the chat view shows about a conversation's last request besides its
+// messages (see the `Notice` typedef in model.js), kept per conversation: a
+// background run's error must not show in the conversation on screen; it
+// shows when its own conversation is opened.
+/** @type {Map<string, Notice>} convKey -> Notice */
+const chatNotices = new Map();
 
+/**
+ * Change part of the notice of the conversation stored as `file`: the keys of
+ * `patch` replace those of the notice, the others stay. A key set to null is
+ * a banner taken down. Changes nothing on screen: the caller repaints.
+ * @param {string} file
+ * @param {Partial<Notice>} patch
+ */
 export function setNotice(file, patch) {
   const key = convKey(file);
   chatNotices.set(key, { ...(chatNotices.get(key) ?? {}), ...patch });
@@ -75,14 +135,10 @@ export function patchNotice(chat, patch) {
   if (chat) setNotice(chat.file, patch);
 }
 
+/** The notice of the conversation on screen; an empty object when it has none. @returns {Notice} */
 export function currentNotice() {
   const key = currentConvKey();
   return key == null ? {} : (chatNotices.get(key) ?? {});
-}
-
-/** The run of a stream event. */
-export function runOf(requestId) {
-  return state.runs.get(requestId);
 }
 
 /** Whether the conversation on screen is the one stored as `file`. */
@@ -96,11 +152,19 @@ export function isCurrentConversation(file) {
 // with a later chat.
 const deletedChats = new Set(); // convKey
 
+/**
+ * Whether the conversation stored as `file` was deleted in this session.
+ * Anything that awaits and then writes or repaints for a conversation asks
+ * this again after the await.
+ */
 export function isDeleted(file) {
   return deletedChats.has(convKey(file));
 }
 
-/** The conversation is being deleted: remember that, and drop its draft, staged attachments, notice and image mode. */
+/**
+ * The conversation is being deleted: remember that, and drop its draft,
+ * staged attachments, notice and image mode.
+ */
 export function markDeleted(file) {
   const key = convKey(file);
   deletedChats.add(key);
@@ -115,14 +179,23 @@ export function unmarkDeleted(file) {
   deletedChats.delete(convKey(file));
 }
 
-// Staged attachments, per conversation (mirrors chatDrafts so switching away
-// and back preserves staged files and async attach/drop never leaks across chats).
-export const pendingAttachments = new Map(); // convKey -> Attachment[]
+// Staged attachments: files the user attached to the message they are
+// writing, shown as chips above the input until it is sent. The files
+// themselves are already in uploads/. Kept per conversation, like the draft,
+// so that switching away and back keeps them and a file that finishes
+// uploading late lands in the conversation it was attached to.
+/** @type {Map<string, Attachment[]>} convKey -> the staged attachments */
+const pendingAttachments = new Map();
 
+/**
+ * The attachments staged for the conversation stored as `file` (a list not to be changed; empty for
+ * none).
+ */
 export function attachmentsFor(file) {
   return file ? (pendingAttachments.get(convKey(file)) ?? []) : [];
 }
 
+/** Stage an attachment (the record an upload returned) for the conversation stored as `file`. */
 export function addAttachment(file, attachment) {
   if (!file) return;
   const key = convKey(file);
@@ -131,6 +204,7 @@ export function addAttachment(file, attachment) {
   pendingAttachments.set(key, list);
 }
 
+/** Unstage the attachment at `index` of the conversation's staged list (its chip's remove button). */
 export function removeAttachment(file, index) {
   if (!file) return;
   const key = convKey(file);
@@ -140,6 +214,10 @@ export function removeAttachment(file, index) {
   if (!list.length) pendingAttachments.delete(key);
 }
 
+/**
+ * The staged attachments of the conversation, which then has none: they go onto the message being
+ * sent.
+ */
 export function takeAttachments(file) {
   if (!file) return [];
   const key = convKey(file);
@@ -149,8 +227,28 @@ export function takeAttachments(file) {
 }
 
 // Image toggle, per conversation: while on, Send routes prompts to the image model
-export const imageModes = new Map(); // convKey -> true
+const imageModes = new Map(); // convKey -> true
 
+/**
+ * Whether the image toggle of the conversation `key` is on. Whether
+ * anything can draw is another matter: `isImageMode`.
+ */
+export function imageModeOn(key) {
+  return imageModes.get(key) === true;
+}
+
+/** Flip the image toggle of the conversation `key`. */
+export function toggleImageMode(key) {
+  if (imageModes.get(key)) imageModes.delete(key);
+  else imageModes.set(key, true);
+}
+
+/** Switch the image toggle off in every conversation (image generation was turned off in Settings). */
+export function clearImageModes() {
+  imageModes.clear();
+}
+
+/** The `convKey` of the conversation on screen, or null when there is none. */
 export function currentConvKey() {
   return state.currentChat ? convKey(state.currentChat.file) : null;
 }
@@ -160,13 +258,20 @@ export function isOnScreen(chat) {
   return !!chat && chat === state.currentChat && state.view === 'chat';
 }
 
+/**
+ * Whether the next message of the conversation on screen goes to the image
+ * model: its image toggle is on, and image generation is still set up so that
+ * something can draw.
+ */
 export function isImageMode() {
   const key = currentConvKey();
   return key != null && imageModes.get(key) === true && imageGenAvailable();
 }
 
-// Keyboard-shortcut hints: ⌘ on macOS, Ctrl+ elsewhere (mirrors sidebar.js)
-export const MOD = IS_MAC ? '⌘' : 'Ctrl+';
+// The next two read and write the chat view's DOM, which is otherwise the
+// business of the layers that paint it. They are here because the layers
+// below those need them and cannot import upwards: an inline edit exists in the DOM only, so the
+// DOM is where "is one open" is known.
 
 /** An inline message edit is open — a full hooks.renderChat() would discard it. */
 export function inlineEditOpen() {
@@ -177,17 +282,6 @@ export function inlineEditOpen() {
 export function updateChatTitleInPlace(title) {
   const titleEl = document.querySelector('#chat-root .chat-title-text');
   if (titleEl) titleEl.textContent = title;
-}
-
-/** Enter/Space on a focusable non-button row activates it like a click. */
-export function activateOnEnter(fn) {
-  return (e) => {
-    if (e.target !== e.currentTarget) return; // buttons inside the row handle their own keys
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      fn();
-    }
-  };
 }
 
 /** Bring the chat view back if Settings is showing. */

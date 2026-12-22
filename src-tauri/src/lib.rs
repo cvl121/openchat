@@ -1,60 +1,29 @@
-//! OpenChat's Rust side: the window and its menus, the tavern:// protocol
-//! (serves uploads/ and nothing else), and startup, which wires the rest
-//! together (storage, language, theme, commands, update checks, recall).
+//! OpenChat's Rust side: the window and its menus, the `tavern://` protocol (serves `uploads/`
+//! and nothing else), the commands the page calls (`commands/`), and startup, which wires the
+//! rest together (storage, language, theme, commands, update checks, recall).
 
-mod auto_update;
+mod commands;
+mod data_dir;
 #[cfg(feature = "e2e")]
 mod e2e;
-mod ipc;
+mod events;
 mod menu;
-mod paths;
+mod picked_paths;
 mod secrets;
 mod state;
+mod trash;
+mod updates;
 mod uploads;
 mod window;
 
 use openchat_core::http::{SharedFetch, SystemFetch};
 use openchat_core::i18n::{resolve_locale, set_locale};
 use openchat_core::secrets::SecretBox;
-use openchat_core::updates::check_for_update;
 use openchat_core::{APP_NAME, DataFolder};
 use state::AppState;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
-
-/// Deletions go to the system's trash, so a misclick can be undone.
-fn move_to_trash(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let moved = {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        // Not through Finder: that asks for permission to control it, and makes its sound
-        let mut context = trash::TrashContext::default();
-        context.set_delete_method(DeleteMethod::NsFileManager);
-        context.delete(path)
-    };
-    #[cfg(not(target_os = "macos"))]
-    let moved = trash::delete(path);
-    moved.map_err(std::io::Error::other)
-}
-
-/// One instance per data folder. A second process would hold its own copy of
-/// the settings and write the whole file back on every change, silently
-/// undoing whatever the first one saved in between (and both would append to
-/// the same chat files). The user's own folder is guarded by the
-/// single-instance plugin, which also brings the running app's window to the
-/// front; a folder named on the command line by this lock, held until exit.
-fn lock_data_folder(dir: &Path) -> bool {
-    let Ok(()) = std::fs::create_dir_all(dir) else { return true };
-    let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".instance.lock")) else {
-        return true;
-    };
-    let locked = file.try_lock().is_ok();
-    // Kept open for as long as the process lives
-    std::mem::forget(file);
-    locked
-}
+use tauri::{AppHandle, Manager, RunEvent};
 
 /// Leave the app: the page first writes what it has pending.
 pub(crate) fn quit(app: &AppHandle) {
@@ -65,40 +34,16 @@ pub(crate) fn quit(app: &AppHandle) {
     });
 }
 
-/// Daily update check against GitHub Releases; tells the page of a newer
-/// version (`updates:available`). Silent on failure (offline, rate-limited):
-/// the user can always check from Settings → General.
-fn start_update_checks(app: &AppHandle) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(10)).await;
-        loop {
-            let state = app.state::<AppState>();
-            let store = state.store.clone();
-            let settings = tauri::async_runtime::spawn_blocking(move || store.load_settings()).await.unwrap_or_default();
-            if settings.get("updateCheck") != Some(&serde_json::Value::Bool(false)) {
-                let skipped = settings.get("skippedUpdateVersion").and_then(|v| v.as_str()).unwrap_or_default();
-                let version = app.package_info().version.to_string();
-                // A failure: try again at the next interval
-                if let Ok(Some(update)) = check_for_update(state.fetch.as_ref(), &version, skipped).await {
-                    let _ = app.emit("updates:available", update);
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
-        }
-    });
-}
-
 fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = match custom_dir {
         Some(dir) => dir,
-        None => paths::default_data_dir(app)?,
+        None => data_dir::default_dir(app)?,
     };
     let version = app.package_info().version.to_string();
     // Provider requests, the update check and the sign-in follow the system proxy
     let fetch: SharedFetch = Arc::new(SystemFetch::new(&format!("{APP_NAME}/{version}"))?);
     // Deletions go to the system's trash so misclicks are recoverable
-    let data = DataFolder::new(&data_dir).with_trash(Arc::new(move_to_trash));
+    let data = DataFolder::new(&data_dir).with_trash(Arc::new(trash::move_to_trash));
     // API keys are encrypted at rest with a key the system's key store keeps
     // (stored as they are where there is no key store, e.g. Linux without a
     // secret service; and in a build for the end-to-end tests, which must not
@@ -110,7 +55,7 @@ fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<()
 
     // Menu labels and this side's error messages follow the UI language. The
     // page resolves the language again at startup and when the setting
-    // changes; the menu follows it then (ipc: i18n_set_locale)
+    // changes; the menu follows it then (command: i18n_set_locale)
     let settings = state.store.load_settings();
     let text = |key: &str| settings.get(key).and_then(|value| value.as_str());
     let system = sys_locale::get_locale().unwrap_or_default();
@@ -126,77 +71,78 @@ fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<()
     window::apply_theme(app, theme.as_deref()); // before the window is made
     menu::install(app);
     window::create_window(app)?;
-    start_update_checks(app);
+    updates::start_daily_checks(app);
     #[cfg(feature = "e2e")]
     e2e::start(app);
     Ok(())
 }
 
-macro_rules! commands {
+macro_rules! register_commands {
     ($($extra:path),*) => {
         tauri::generate_handler![
-            ipc::storage::settings_load,
-            ipc::storage::settings_save,
-            ipc::storage::settings_discard_stored_keys,
-            ipc::storage::chats_list,
-            ipc::storage::chats_create,
-            ipc::storage::chats_load,
-            ipc::storage::chats_append,
-            ipc::storage::chats_rewrite,
-            ipc::storage::chats_delete,
-            ipc::storage::chats_search,
-            ipc::storage::chats_import,
-            ipc::storage::chats_export,
-            ipc::storage::presets_list,
-            ipc::storage::presets_save,
-            ipc::storage::presets_delete,
-            ipc::storage::presets_import,
-            ipc::storage::presets_export,
-            ipc::storage::files_import_upload,
-            ipc::storage::files_save_upload,
-            ipc::storage::files_read_upload,
-            ipc::storage::files_export_upload,
-            ipc::storage::misc_import_data_folder,
-            ipc::models::llm_send,
-            ipc::models::llm_stop,
-            ipc::models::llm_complete,
-            ipc::models::llm_models,
-            ipc::models::llm_test,
-            ipc::models::llm_credits,
-            ipc::models::agents_status,
-            ipc::models::agents_configure,
-            ipc::signin::openrouter_sign_in,
-            ipc::signin::openrouter_cancel_sign_in,
-            ipc::recall::memory_search,
-            ipc::recall::memory_status,
-            ipc::recall::memory_sync,
-            ipc::recall::memory_rebuild,
-            ipc::recall::memory_list_documents,
-            ipc::recall::memory_document_extensions,
-            ipc::recall::memory_add_documents,
-            ipc::recall::memory_remove_document,
-            ipc::shell::i18n_set_locale,
-            ipc::shell::dialog_open_file,
-            ipc::shell::dialog_open_directory,
-            ipc::shell::misc_open_external,
-            ipc::shell::misc_copy_text,
-            ipc::shell::misc_data_dir,
-            ipc::shell::misc_app_version,
-            ipc::shell::context_menu_link,
-            ipc::shell::app_ready_to_close,
-            ipc::shell::updates_check,
-            ipc::shell::updates_supported,
-            ipc::shell::updates_download,
-            ipc::shell::updates_install,
+            commands::storage::settings_load,
+            commands::storage::settings_save,
+            commands::storage::settings_discard_stored_keys,
+            commands::storage::chats_list,
+            commands::storage::chats_create,
+            commands::storage::chats_load,
+            commands::storage::chats_append,
+            commands::storage::chats_rewrite,
+            commands::storage::chats_delete,
+            commands::storage::chats_search,
+            commands::storage::chats_import,
+            commands::storage::chats_export,
+            commands::storage::presets_list,
+            commands::storage::presets_save,
+            commands::storage::presets_delete,
+            commands::storage::presets_import,
+            commands::storage::presets_export,
+            commands::storage::files_import_upload,
+            commands::storage::files_save_upload,
+            commands::storage::files_read_upload,
+            commands::storage::files_export_upload,
+            commands::storage::misc_import_data_folder,
+            commands::llm::llm_send,
+            commands::llm::llm_stop,
+            commands::llm::llm_complete,
+            commands::llm::llm_models,
+            commands::llm::llm_test,
+            commands::llm::llm_credits,
+            commands::agents::agents_status,
+            commands::agents::agents_configure,
+            commands::signin::openrouter_sign_in,
+            commands::signin::openrouter_cancel_sign_in,
+            commands::recall::memory_search,
+            commands::recall::memory_status,
+            commands::recall::memory_sync,
+            commands::recall::memory_rebuild,
+            commands::recall::memory_list_documents,
+            commands::recall::memory_document_extensions,
+            commands::recall::memory_add_documents,
+            commands::recall::memory_remove_document,
+            commands::app::i18n_set_locale,
+            commands::dialogs::dialog_open_file,
+            commands::dialogs::dialog_open_directory,
+            commands::app::misc_open_external,
+            commands::app::misc_copy_text,
+            commands::app::misc_data_dir,
+            commands::app::misc_app_version,
+            commands::app::context_menu_link,
+            commands::app::app_ready_to_close,
+            commands::updates::updates_check,
+            commands::updates::updates_supported,
+            commands::updates::updates_download,
+            commands::updates::updates_install,
             $($extra),*
         ]
     };
 }
 
+/// Start the OpenChat desktop application and run its event loop until exit.
 pub fn run() {
-    let custom_dir = paths::data_dir_argument();
+    let custom_dir = data_dir::from_arguments();
     if let Some(dir) = &custom_dir
-        && !lock_data_folder(dir)
+        && !data_dir::lock(dir)
     {
         return;
     }
@@ -208,9 +154,9 @@ pub fn run() {
         }));
     }
     #[cfg(feature = "e2e")]
-    let builder = builder.invoke_handler(commands![e2e::e2e_result]);
+    let builder = builder.invoke_handler(register_commands![e2e::e2e_result]);
     #[cfg(not(feature = "e2e"))]
-    let builder = builder.invoke_handler(commands![]);
+    let builder = builder.invoke_handler(register_commands![]);
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -250,7 +196,7 @@ fn shutdown(app: &AppHandle) {
     state.agents.kill_all();
     state.memory.close();
     // An update that was downloaded but not restarted into is still applied
-    if let Err(err) = auto_update::apply_downloaded(app) {
+    if let Err(err) = updates::apply_downloaded(app) {
         eprintln!("[updates] could not install the downloaded update: {err}");
     }
 }

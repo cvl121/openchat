@@ -3,19 +3,14 @@
 // folded into a summary. Both are one-shot requests (oneShot.js), and both
 // give way silently if the conversation is deleted meanwhile.
 
-import {
-  DEFAULT_COMPRESSION_PROMPT,
-  PROVIDERS,
-  apiConfig,
-  convKey,
-  devLog,
-  isCurrentChatGenerating,
-  knownModelContext,
-  runFor,
-  state,
-} from '../../state.js';
-import { completeFor, oneShotParams } from './oneShot.js';
-import { estimateTokens } from '../../util.js';
+import { convKey, state } from '../../state.js';
+import { DEFAULT_COMPRESSION_PROMPT } from '../../prompts.js';
+import { apiConfig, knownModelContext, missingKey } from '../../config.js';
+import { devLog } from '../../devLog.js';
+import { isCurrentChatGenerating, runFor } from '../../runs.js';
+import { completeFor, setOneShotParams } from './oneShot.js';
+import { estimateTokens } from '../../tokens.js';
+import { messagesAsText } from '../../format.js';
 import { hooks, inlineEditOpen, isCurrentConversation, isDeleted, isOnScreen } from './session.js';
 import { messageTokens } from './messageCache.js';
 import { persistChatMetadata } from './store.js';
@@ -23,10 +18,11 @@ import { renameConversation } from './conversations.js';
 import { truncateChars } from '../../../../shared/text.js';
 
 /**
- * Replace the crude first-message-slice title with a short model-written one
- * after the first exchange of a chat-mode conversation. Never overwrites a
- * manual rename: it only runs while the title is still the auto placeholder,
- * and re-checks after the call returns.
+ * After a conversation's first exchange, replace its placeholder title (the
+ * opening words of the first message) with a short one the model writes.
+ * Never overwrites a manual rename: it only runs while the title is still the
+ * placeholder, and checks again after the call returns.
+ * @param {import('../../model.js').Run} run  the run that just finished
  */
 export async function maybeAutoTitle(run) {
   const chat = run.chat;
@@ -34,8 +30,10 @@ export async function maybeAutoTitle(run) {
   const placeholder = truncateChars(chat.messages.find((m) => m.is_user)?.mes ?? '', 64);
   if (chat.metadata.title && chat.metadata.title !== placeholder) return;
   const config = apiConfig(chat.metadata.model);
-  if (PROVIDERS[config.provider].requiresKey && !config.apiKey) return;
-  oneShotParams(config, 1024);
+  if (missingKey(config)) return;
+  setOneShotParams(config, 1024);
+  // Not format.js's messagesAsText: a title needs only the start of each
+  // message, and the two sides by role, whatever the names in the file
   const transcript = chat.messages
     .map((m) => `${m.is_user ? 'User' : 'Assistant'}: ${m.mes.slice(0, 500)}`)
     .join('\n');
@@ -81,19 +79,26 @@ const COMPRESS_CONTEXT_FRACTION = 0.5; // also compress when the backlog outgrow
 const COMPRESS_MIN_BATCH = 4; // never spin up a call to fold fewer messages than this
 
 // The transcript itself must fit the summarizer (it IS the chat model): cap
-// each pass at this share of its context; a bigger backlog — e.g. a freshly
-// imported SillyTavern chat with no summary yet — folds in over successive
-// replies, one batch at a time.
+// each pass at this share of its context. A bigger backlog (a long
+// conversation that was imported, or one that grew while compression was off)
+// folds in over successive replies, one batch at a time.
 const COMPRESS_INPUT_FRACTION = 0.4;
 
 const COMPRESS_INPUT_FALLBACK_TOKENS = 8192; // when the context size is unknown/unlimited
 
+// One compression at a time in the whole app, not per conversation: a reply
+// that finishes in another conversation meanwhile is not compressed now, and
+// gets its turn after that conversation's next reply.
 let compressing = false;
 
 /**
- * Fold the older part of a long conversation into its running summary, in
- * the background, so that later prompts stop carrying it in full. One at a
- * time, never while the conversation itself is generating.
+ * Fold the older part of a long conversation into its running summary
+ * (`chat.metadata.summary`), in the background, so that later prompts stop
+ * carrying it in full. Called after every finished reply; does nothing unless
+ * compression is on and the conversation has outgrown the threshold. Never
+ * runs while the conversation itself is generating, and gives up without a
+ * trace if the messages it summarized changed while the model was writing.
+ * @param {import('../../model.js').Conversation} chat
  */
 export async function maybeCompressChat(chat) {
   const cfg = state.settings.chatCompression;
@@ -103,7 +108,7 @@ export async function maybeCompressChat(chat) {
   const threshold = Math.max(20, cfg.afterMessages ?? 60);
   const start = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const config = apiConfig(chat.metadata.model);
-  if (PROVIDERS[config.provider].requiresKey && !config.apiKey) return;
+  if (missingKey(config)) return;
   // Message count alone under-triggers on long messages: a handful of big
   // turns can fill a small context and start silently trimming. Also compress
   // once the compressible backlog outgrows half the model's context window
@@ -141,7 +146,7 @@ export async function maybeCompressChat(chat) {
     // the user may have deleted or edited messages in this range.
     const sliceTexts = slice.map((m) => m.mes);
     const prior = chat.metadata.summary?.text;
-    const transcript = slice.map((m) => `${m.name}: ${m.mes}`).join('\n\n');
+    const transcript = messagesAsText(slice);
     const request = [
       { role: 'system', content: cfg.prompt?.trim() || DEFAULT_COMPRESSION_PROMPT },
       {
@@ -152,7 +157,7 @@ export async function maybeCompressChat(chat) {
           `Conversation to summarize:\n\n<conversation>\n${transcript}\n</conversation>`,
       },
     ];
-    oneShotParams(config, 2048);
+    setOneShotParams(config, 2048);
     devLog('INFO', `compressing ${slice.length}/${end - start} older messages (${overTokenBudget ? `~${backlogTokens}-token backlog > ${Math.round(COMPRESS_CONTEXT_FRACTION * 100)}% of ${contextSize}-token context` : `threshold ${threshold}`})…`);
     const text = (await completeFor(convKey(chat.file), request, config))?.trim();
     if (!text) return;

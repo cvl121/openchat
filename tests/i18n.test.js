@@ -1,5 +1,7 @@
-// i18n runtime + locale-file integrity: key parity across locales, placeholder
-// preservation, interpolation, fallback, and locale resolution.
+// src/shared/i18n.js and the dictionaries in src/shared/locales/: that the four
+// locales have the same keys and keep every placeholder, that every key is
+// used by the page or the Rust side and every key used exists, and how t()
+// and resolveLocale() behave (interpolation, fallback, the system's language).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,10 +10,9 @@ import { en } from '../src/shared/locales/en.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import { foldText, truncateChars } from '../src/shared/text.js';
 
-// The default locale can leak across test files (node --test shares the
-// process per file, but be safe within this one).
+// The locale is module state: a test that changes it must not decide what the
+// next test of this file reads. (Each test file runs in a process of its own.)
 test.afterEach(() => setLocale('en'));
 
 test('every locale has exactly the keys of en', () => {
@@ -126,30 +127,4 @@ test('every supported locale has a native label', () => {
   for (const code of Object.keys(LOCALES)) {
     assert.ok(LOCALE_LABELS[code], `missing label for ${code}`);
   }
-});
-
-test('foldText: accent/case folding is length-preserving; kana untouched', () => {
-  assert.equal(foldText('José ÁRBOL'), 'jose arbol');
-  assert.equal(foldText('José').length, 'José'.length);
-  assert.ok(foldText('así se hace').includes(foldText('ASI')));
-  assert.equal(foldText('ばば'), 'ばば'); // no dakuten stripping
-  assert.equal(foldText('日本語テスト'), '日本語テスト');
-});
-
-test('truncateChars: never splits surrogate pairs', () => {
-  const s = '𠀋𠀋𠀋'; // plane-2 Han, 2 UTF-16 units each
-  assert.equal(truncateChars(s, 2), '𠀋𠀋');
-  assert.equal(truncateChars('abc', 10), 'abc');
-  assert.equal(truncateChars('', 5), '');
-});
-
-test('foldText: ASCII fast path, Cyrillic marks, and astral chars', () => {
-  // ASCII takes the no-fold fast path — must equal plain lowercase
-  assert.equal(foldText('Plain ASCII 123!'), 'plain ascii 123!');
-  // Cyrillic ё carries a combining diaeresis in NFD — folded like Latin accents
-  assert.equal(foldText('Ёлка ПРИВЕТ'), 'елка привет');
-  // Astral characters (emoji, plane-2 Han) survive untouched, length preserved
-  assert.equal(foldText('😀 𠀋 Café'), '😀 𠀋 cafe');
-  assert.equal(foldText('😀 𠀋 Café').length, '😀 𠀋 Café'.length);
-  assert.equal(foldText(''), '');
 });

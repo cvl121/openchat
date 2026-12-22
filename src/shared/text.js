@@ -1,4 +1,7 @@
-// Locale-aware text helpers shared by the page and the Rust side (twin: src-tauri/crates/core/src/text.rs).
+// Text helpers that work by character, not by UTF-16 unit, for any script.
+// The Rust side has the same two functions with the same tests
+// (src-tauri/crates/core/src/text.rs): a search or a title cut on one side
+// has to agree with the other. Change both together.
 
 /**
  * Truncate to at most `n` Unicode code points. String.slice counts UTF-16
@@ -10,13 +13,6 @@ export function truncateChars(s, n) {
   return chars.length > n ? chars.slice(0, n).join('') : (s ?? '');
 }
 
-/**
- * Case- and diacritic-insensitive fold for search ("jose" matches "José").
- * Length-preserving per character so an index found in the folded string maps
- * straight back onto the original (snippets slice the original by it). Only
- * Latin combining marks are stripped — kana voicing marks (ば vs は) and other
- * scripts are left alone.
- */
 // Characters that can fold to something else. ASCII is handled by
 // toLowerCase alone, and nothing in U+3000–U+9FFF (CJK punctuation, kana,
 // Han) or U+AC00–U+D7AF (Hangul syllables) changes: none has a lowercase
@@ -36,6 +32,14 @@ function foldChar(ch) {
   return folded;
 }
 
+/**
+ * Case- and diacritic-insensitive fold for search ("jose" matches "José").
+ * Length-preserving per character so an index found in the folded string maps
+ * straight back onto the original (snippets slice the original by it). Only
+ * the combining diacritical marks U+0300–U+036F are stripped (the accents of
+ * Latin, Greek and Cyrillic letters): kana voicing marks (ば vs は) are left
+ * alone.
+ */
 export function foldText(s) {
   const lower = String(s ?? '').toLowerCase();
   // Most text needs no folding at all — entire English or CJK chat corpora —

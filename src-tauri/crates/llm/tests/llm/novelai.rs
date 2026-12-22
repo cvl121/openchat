@@ -1,10 +1,12 @@
-//! NovelAI: image-only.
+//! NovelAI's image generation (`src/request/novelai.rs`, and `read_archive` in `src/send.rs`):
+//! what a picture is asked for with, and how the archive that comes back is read. Its balance
+//! is in `credits.rs`, its connection test in `connection_test.rs`, its model list in
+//! `fallback_models.rs`.
 
-use crate::support::{Heard, PNG, Server, config, start_mock_server, user, with_params};
+use crate::support::{Heard, PNG, Server, config, every_provider, user, with_params};
 use base64::Engine;
 use openchat_core::http::Response;
-use openchat_core::shared::provider;
-use openchat_llm::{LlmErrorKind, fallback_model_ids};
+use openchat_llm::LlmErrorKind;
 use serde_json::json;
 
 fn novelai(model: &str) -> serde_json::Value {
@@ -13,14 +15,14 @@ fn novelai(model: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn novelai_newest_user_turn_is_the_prompt_zipped_pngs_arrive_via_on_image() {
-    let server = start_mock_server();
+    let server = every_provider();
     let heard = Heard::default();
     let messages = json!([
         { "role": "system", "content": "You are a helpful assistant." },
         { "role": "user", "content": "draw a cat" },
         { "role": "assistant", "content": "" },
         { "role": "user", "content": "  a red fox on a mossy rock  " },
-        { "role": "system", "content": "[Reply in character]" },
+        { "role": "system", "content": "[Answer briefly]" },
     ]);
     let text = server.send_to(messages, novelai("nai-diffusion-4-5-full"), &heard.callbacks()).await.unwrap();
     assert_eq!(text, "");
@@ -44,7 +46,7 @@ async fn novelai_newest_user_turn_is_the_prompt_zipped_pngs_arrive_via_on_image(
 
 #[tokio::test]
 async fn novelai_v3_models_get_flat_prompts_only_a_fixed_seed_passes_through() {
-    let server = start_mock_server();
+    let server = every_provider();
     let cfg = with_params(novelai("nai-diffusion-3"), json!({ "seed": 42 }));
     server.send(user("a cat"), cfg).await.unwrap();
     let body = server.last().body;
@@ -56,56 +58,25 @@ async fn novelai_v3_models_get_flat_prompts_only_a_fixed_seed_passes_through() {
 }
 
 #[tokio::test]
-async fn novelai_no_user_text_to_draw_and_provider_errors_surface_as_messages() {
-    let server = start_mock_server();
+async fn novelai_without_user_text_there_is_nothing_to_draw_and_no_request_is_made() {
+    let server = every_provider();
     let err = server.send(json!([{ "role": "system", "content": "sys" }]), novelai("nai-diffusion-4-5-full")).await.unwrap_err();
     assert_eq!(err.kind, LlmErrorKind::Provider);
     assert!(err.message.contains("Nothing to draw"), "{}", err.message);
     assert_eq!(server.requests(), 0);
+}
+
+#[tokio::test]
+async fn novelai_errors_surface_the_providers_own_message() {
+    let server = every_provider();
     let err = server.send(user("x"), novelai("bogus-model")).await.unwrap_err();
     assert_eq!((err.kind, err.status), (LlmErrorKind::Provider, 400));
     assert_eq!(err.message, "NovelAI error (400): Validation error: model bogus-model doesn't exist");
 }
 
 #[tokio::test]
-async fn novelai_list_models_is_the_static_catalog_every_entry_an_image_model() {
-    let server = start_mock_server();
-    let models = server.llm.list_models(&config(json!({ "provider": "novelai" }))).await.unwrap();
-    assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), fallback_model_ids("novelai"));
-    assert!(models.iter().all(|m| m.image_output));
-    assert!(models.iter().any(|m| m.id == provider("novelai").unwrap().default_model));
-    assert_eq!(models.iter().find(|m| m.id == "nai-diffusion-4-5-full").unwrap().name, "NAI Diffusion V4.5 Full");
-    // Nothing was fetched for it
-    assert_eq!(server.requests(), 0);
-}
-
-#[tokio::test]
-async fn novelai_credits_report_anlas_connection_test_never_generates_bad_keys_are_flagged() {
-    let server = start_mock_server();
-    let cfg = config(json!({ "provider": "novelai" }));
-    let credits = server.llm.get_credits(&cfg).await.unwrap();
-    assert_eq!(credits, json!({ "unit": "anlas", "remaining": 13267 }));
-    assert_eq!(credits.to_string(), r#"{"unit":"anlas","remaining":13267}"#);
-    let result = server.llm.test_connection(&cfg).await.unwrap();
-    assert!(result.ok);
-    assert_eq!(result.sample, "13267 Anlas");
-    assert!(server.last().url().ends_with("/user/subscription"));
-    let err = server.llm.get_credits(&config(json!({ "provider": "novelai", "apiKey": "wrong" }))).await.unwrap_err();
-    assert_eq!((err.kind, err.status), (LlmErrorKind::Provider, 401));
-    assert!(err.message.contains("NovelAI rejected the API key"), "{}", err.message);
-}
-
-#[tokio::test]
-async fn novelai_empty_key_fails_the_connection_test_as_a_rejected_key() {
-    let server = start_mock_server();
-    let err = server.llm.test_connection(&json!({ "provider": "novelai", "apiKey": "" })).await.unwrap_err();
-    assert_eq!((err.kind, err.status, err.retryable), (LlmErrorKind::Provider, 401, Some(false)));
-    assert_eq!(server.requests(), 0);
-}
-
-#[tokio::test]
 async fn novelai_images_settings_drive_size_steps_guidance_sampler_and_undesired_content() {
-    let server = start_mock_server();
+    let server = every_provider();
     let image = json!({ "size": "landscape", "steps": 40, "scale": 7.5, "sampler": "k_dpmpp_2m", "ucPreset": false, "negativePrompt": "text, watermark" });
     server.send(user("a cat"), config(json!({ "provider": "novelai", "model": "nai-diffusion-4-5-full", "image": image }))).await.unwrap();
     let p1 = &server.last().body["parameters"];
@@ -117,7 +88,11 @@ async fn novelai_images_settings_drive_size_steps_guidance_sampler_and_undesired
     assert_eq!(p1["negative_prompt"], "text, watermark"); // preset off: only the user's list
     assert_eq!(p1["ucPreset"], 3);
     assert_eq!(p1["v4_negative_prompt"]["caption"]["base_caption"], "text, watermark");
+}
 
+#[tokio::test]
+async fn novelai_images_settings_out_of_range_are_clamped_and_unknown_ones_fall_back() {
+    let server = every_provider();
     // Out-of-range or unknown values fall back / clamp instead of a 400 mid-chat
     let bad = json!({ "size": "huge", "steps": 999, "scale": -1, "sampler": "nope", "ucPreset": true, "negativePrompt": " extra " });
     server.send(user("a cat"), config(json!({ "provider": "novelai", "model": "nai-diffusion-4-5-full", "image": bad }))).await.unwrap();
@@ -131,20 +106,9 @@ async fn novelai_images_settings_drive_size_steps_guidance_sampler_and_undesired
     assert_eq!(p2["ucPreset"], 0);
 }
 
-#[tokio::test(start_paused = true)]
-async fn novelai_a_200_that_is_not_a_usable_archive_fails_once_instead_of_re_generating() {
-    let server = Server::answering(|_| Response::text(200, "this is not a zip archive at all"));
-    let err = server.send(user("a cat"), novelai("nai-diffusion-4-5-full")).await.unwrap_err();
-    assert_eq!((err.kind, err.status), (LlmErrorKind::Provider, 200));
-    assert!(err.message.contains("malformed image archive"), "{}", err.message);
-    assert_eq!(server.requests(), 1); // every retry would have spent Anlas
-}
-
-// --- Not in the JavaScript tests --------------------------------------------
-
 #[tokio::test]
 async fn novelai_the_whole_request_with_nothing_set_is_novelais_own_defaults() {
-    let server = start_mock_server();
+    let server = every_provider();
     let cfg = with_params(novelai("nai-diffusion-3"), json!({ "seed": 7 }));
     server.send(user("a cat"), cfg).await.unwrap();
     // Whole numbers as whole numbers (the default guidance is 5, not 5.0), in the order the web app sends them
@@ -160,6 +124,11 @@ async fn novelai_the_whole_request_with_nothing_set_is_novelais_own_defaults() {
              displeasing, chromatic aberration, signature, extra digits, artistic error, username, scan, [abstract]"
         )
     );
+}
+
+#[tokio::test]
+async fn novelai_settings_given_as_text_or_null_are_read_as_numbers_or_defaults_and_nothing_is_streamed() {
+    let server = every_provider();
     // Steps given as text or with a fraction, a setting sent as null
     let image = json!({ "steps": "27.5", "scale": "2.25", "size": null, "negativePrompt": null });
     server.send(user("a cat"), config(json!({ "provider": "novelai", "model": "nai-diffusion-5-full", "image": image }))).await.unwrap();
@@ -167,4 +136,13 @@ async fn novelai_the_whole_request_with_nothing_set_is_novelais_own_defaults() {
     assert_eq!((&parameters["steps"], &parameters["scale"], &parameters["width"]), (&json!(28), &json!(2.25), &json!(832)));
     // Never streamed, whatever the setting says
     assert_eq!(server.last().body.get("stream"), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn novelai_a_200_that_is_not_a_usable_archive_fails_once_instead_of_re_generating() {
+    let server = Server::answering(|_| Response::text(200, "this is not a zip archive at all"));
+    let err = server.send(user("a cat"), novelai("nai-diffusion-4-5-full")).await.unwrap_err();
+    assert_eq!((err.kind, err.status), (LlmErrorKind::Provider, 200));
+    assert!(err.message.contains("malformed image archive"), "{}", err.message);
+    assert_eq!(server.requests(), 1); // every retry would have spent Anlas
 }

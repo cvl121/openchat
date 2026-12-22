@@ -1,14 +1,25 @@
-// Attachments: staging files in the input bar, and showing the attachments a
-// message carries (images inline, with a viewer; other files as a chip).
+// Attachments: staging files for the message being written (the file dialog,
+// paste, drop), and showing the attachments a message carries (images inline,
+// with a viewer; other files as a chip). A file is copied into uploads/ the
+// moment it is staged; what is kept of it is the record that comes back (the
+// `Attachment` typedef in model.js), first in session.js's staged list and,
+// once sent, on the message.
 
-import { el, toast, modal } from '../../util.js';
-import { state, apiConfig, PROVIDERS } from '../../state.js';
+/** @typedef {import('../../model.js').Attachment} Attachment */
+/** @typedef {import('../../model.js').Message} Message */
+
+import { el } from '../../util.js';
+import { toast } from '../../toast.js';
+import { modal } from '../../dialogs.js';
+import { state } from '../../state.js';
+import { apiConfig, PROVIDERS } from '../../config.js';
 import { iconBtn } from '../../components.js';
 import { icon } from '../../icons.js';
 import { t } from '../../../../shared/i18n.js';
 import { addAttachment, isDeleted, rerender } from './session.js';
 
-export const attachFilters = () => [
+/** The file dialog's filters: what a model can be shown first, then every file. */
+const attachFilters = () => [
   { name: t('chat.filterImagesText'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'txt', 'md', 'csv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'css', 'js', 'ts', 'py', 'pdf'] },
   { name: t('chat.filterAll'), extensions: ['*'] },
 ];
@@ -17,13 +28,18 @@ export const attachFilters = () => [
  * Attachments the model can't read are sent as a filename mention only — say
  * so. A PDF is readable when the conversation's provider takes PDF input.
  */
-export function warnUnreadableAttachment(attachment, chat = state.currentChat) {
+function warnUnreadableAttachment(attachment, chat = state.currentChat) {
   if (attachment?.kind !== 'file') return;
   const provider = apiConfig(chat?.metadata?.model).provider;
   if (attachment.mime === 'application/pdf' && PROVIDERS[provider]?.pdfInput) return;
   toast(t('chat.unreadableAttachment', { name: attachment.name }));
 }
 
+/**
+ * The attach button: let the user pick files and stage each for the
+ * conversation on screen. A file that cannot be taken is reported and the
+ * rest go on. Repaints the conversation if it is still the one on screen.
+ */
 export async function attachFiles() {
   const chat = state.currentChat;
   if (!chat) return;
@@ -44,7 +60,12 @@ export async function attachFiles() {
   if (staged) rerender(chat);
 }
 
-/** Stage a File object (paste / browser-style drop) by reading it as a data URL. */
+/**
+ * Stage a File object (a pasted image, a dropped file) for `chat`. The page
+ * gets such a file's contents, never its path, so it is read here and sent to
+ * the Rust side as a data URL. Reports a failure itself; resolves to whether
+ * the file was staged. The caller repaints.
+ */
 export async function stageFileObject(file, chat = state.currentChat) {
   if (!chat || isDeleted(chat.file)) return false;
   let dataURL;
@@ -72,12 +93,13 @@ export async function stageFileObject(file, chat = state.currentChat) {
   }
 }
 
-export function uploadURL(file) {
+/** The address an upload is shown from. */
+function uploadURL(file) {
   return window.tavern.files.uploadURL(file);
 }
 
-/** Save an upload to disk; the dialog defaults to the Downloads folder. */
-export async function saveAttachmentToDisk(a) {
+/** Save a copy of an upload where the user chooses; the dialog starts in the Downloads folder. */
+async function saveAttachmentToDisk(a) {
   try {
     const dest = await window.tavern.files.exportUpload(a.file);
     if (dest) toast(t('chat.savedTo', { dest }), 'ok');
@@ -86,7 +108,8 @@ export async function saveAttachmentToDisk(a) {
   }
 }
 
-export function openImageViewer(a) {
+/** Show an attached image at full size, with a button to save it. */
+function openImageViewer(a) {
   modal(
     el(
       'div',
@@ -103,6 +126,13 @@ export function openImageViewer(a) {
   );
 }
 
+/**
+ * The attachments of a message as they are shown above its text: each image
+ * as a thumbnail that opens the viewer, with a save button; any other file as
+ * a chip with its name. null for a message with none.
+ * @param {Message} msg
+ * @returns {HTMLElement|null}
+ */
 export function attachmentStrip(msg) {
   const attachments = msg.extra?.attachments ?? [];
   if (!attachments.length) return null;
@@ -122,8 +152,9 @@ export function attachmentStrip(msg) {
               onclick: () => openImageViewer(a),
               // Lazy: a chat with hundreds of generated images must not fetch
               // and decode them all on open. Images load after the scroll
-              // position is set and grow the message under the viewport — the
-              // resize observer re-anchors unless the user scrolled away.
+              // position is set and grow the message under the viewport; the
+              // resize observer in renderChat re-anchors unless the user
+              // scrolled away.
               loading: 'lazy',
               decoding: 'async',
             }),
@@ -131,7 +162,7 @@ export function attachmentStrip(msg) {
               class: 'btn-icon img-save-btn',
               title: t('chat.saveImageTitle'),
               'aria-label': t('chat.saveImage'),
-          label: t('label.save'),
+              label: t('label.save'),
               onclick: (e) => {
                 e.stopPropagation();
                 saveAttachmentToDisk(a);

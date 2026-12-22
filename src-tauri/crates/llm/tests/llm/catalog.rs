@@ -1,14 +1,18 @@
-//! Model lists, balances and the connection test.
+//! A provider's model list (`src/catalog.rs`): where it is asked for, how its entries are read,
+//! and what happens when it cannot be fetched. The lists that ship with the app are in
+//! `fallback_models.rs`; where the prices come from is in `reference_prices.rs`.
 
-use crate::support::{BASE, Server, config, start_mock_server};
+use crate::support::{BASE, Server, config, every_provider};
 use openchat_core::http::{FetchError, Response};
-use openchat_llm::{Llm, LlmErrorKind, Pricing, build_live_pricing_index, fallback_model_ids, lookup_live_context, lookup_model_pricing};
+use openchat_llm::{LlmError, LlmErrorKind, ModelInfo, Pricing, fallback_model_ids, is_key_rejection, lookup_model_pricing};
 use serde_json::{Value, json};
 use std::time::Duration;
 
-fn ids(models: &[openchat_llm::ModelInfo]) -> Vec<&str> {
+fn ids(models: &[ModelInfo]) -> Vec<&str> {
     models.iter().map(|m| m.id.as_str()).collect()
 }
+
+// --- When the list cannot be fetched -----------------------------------------
 
 #[tokio::test]
 async fn list_models_falls_back_to_static_list_when_unreachable() {
@@ -23,7 +27,7 @@ async fn list_models_falls_back_to_static_list_when_unreachable() {
 }
 
 #[tokio::test]
-async fn list_models_surfaces_auth_errors_instead_of_falling_back() {
+async fn list_models_reports_a_rejected_key_instead_of_falling_back() {
     let server = Server::answering(|_| Response::json(401, &json!({ "error": { "message": "bad key" } })));
     let err = server.llm.list_models(&config(json!({}))).await.unwrap_err();
     assert!(err.message.contains("rejected the API key"), "{}", err.message);
@@ -40,34 +44,40 @@ async fn list_models_surfaces_auth_errors_instead_of_falling_back() {
     });
     let err = server.llm.list_models(&config(json!({ "provider": "gemini" }))).await.unwrap_err();
     assert_eq!(err.message, "Google Gemini rejected the API key (HTTP 400) — check it in Settings → API");
-    // Any other failure is the static list
+}
+
+#[tokio::test]
+async fn list_models_falls_back_to_the_static_list_on_a_server_error() {
+    // Any failure but a rejected key is the static list
     let server = Server::answering(|_| Response::text(500, "down"));
     let models = server.llm.list_models(&config(json!({ "provider": "gemini" }))).await.unwrap();
     assert_eq!(ids(&models), fallback_model_ids("gemini"));
 }
 
-#[tokio::test]
-async fn get_credits_returns_remaining_balance_from_openrouter() {
-    let server = Server::answering(|seen| {
-        if seen.url() == format!("{BASE}/credits") {
-            Response::json(200, &json!({ "data": { "total_credits": 25, "total_usage": 4.5 } }))
-        } else {
-            Response::text(404, "")
-        }
-    });
-    let credits = server.llm.get_credits(&config(json!({}))).await.unwrap();
-    assert_eq!(credits, json!({ "total": 25, "used": 4.5, "remaining": 20.5 }));
-    assert_eq!(credits.to_string(), r#"{"total":25,"used":4.5,"remaining":20.5}"#);
-    assert_eq!(server.last().header("authorization"), Some("Bearer test-key"));
-    // Non-OpenRouter providers have no balance endpoint
-    assert_eq!(server.llm.get_credits(&config(json!({ "provider": "nanogpt" }))).await.unwrap(), Value::Null);
-    // Nor is there a balance to ask for without a key
-    assert_eq!(server.llm.get_credits(&config(json!({ "apiKey": "" }))).await.unwrap(), Value::Null);
-    assert_eq!(server.requests(), 1);
-    // A failure says so, with the status
-    let err = server.llm.get_credits(&config(json!({ "baseURL": format!("{BASE}/elsewhere") }))).await.unwrap_err();
-    assert_eq!((err.message.as_str(), err.status), ("Could not fetch credits (HTTP 404)", 404));
+#[tokio::test(start_paused = true)]
+async fn a_model_list_that_never_answers_is_given_up_on_after_fifteen_seconds() {
+    // A list that never answers: fifteen seconds, then the static one
+    let hung = Server::answering(|_| Response::stream(200, futures_util::stream::pending()));
+    let started = tokio::time::Instant::now();
+    let models = hung.llm.list_models(&config(json!({ "provider": "nanogpt" }))).await.unwrap();
+    assert_eq!(ids(&models), fallback_model_ids("nanogpt"));
+    assert_eq!(started.elapsed(), Duration::from_secs(15));
 }
+
+#[test]
+fn a_rejected_key_is_recognized_per_provider_including_the_gemini_400() {
+    let failed = |status: u16, body: &str| LlmError::new("x").with_status(status).with_body(body);
+    assert!(is_key_rejection("openai", &failed(401, "")));
+    assert!(is_key_rejection("claude", &failed(403, "")));
+    assert!(is_key_rejection("gemini", &failed(400, "API key not valid. Please pass a valid API key.")));
+    // Any other 400, and a 400 from another provider, is not a key problem
+    assert!(!is_key_rejection("gemini", &failed(400, "Invalid page size")));
+    assert!(!is_key_rejection("openai", &failed(400, "API key not valid")));
+    assert!(!is_key_rejection("gemini", &failed(500, "")));
+    assert!(!is_key_rejection("gemini", &LlmError::network("network")));
+}
+
+// --- Each provider's list ----------------------------------------------------
 
 #[tokio::test]
 async fn list_models_flags_image_output_models_from_openrouter_metadata() {
@@ -83,7 +93,7 @@ async fn list_models_flags_image_output_models_from_openrouter_metadata() {
     let models = server.llm.list_models(&config(json!({}))).await.unwrap();
     assert!(models.iter().find(|m| m.id == "maker/image-model").unwrap().image_output);
     assert!(!models.iter().find(|m| m.id == "maker/text-model").unwrap().image_output);
-    // Sorted by id, and what the page receives is the JavaScript's shape
+    // Sorted by id, and in the shape the page takes
     assert_eq!(
         serde_json::to_string(&models).unwrap(),
         concat!(
@@ -93,6 +103,25 @@ async fn list_models_flags_image_output_models_from_openrouter_metadata() {
     );
     let seen = server.last();
     assert_eq!((seen.url(), seen.header("authorization")), (format!("{BASE}/models").as_str(), Some("Bearer test-key")));
+}
+
+#[tokio::test]
+async fn a_negative_price_in_openrouters_list_means_no_price() {
+    let server = Server::answering(|_| {
+        Response::json(
+            200,
+            &json!({
+                "data": [
+                    { "id": "openrouter/auto", "name": "Auto", "pricing": { "prompt": "-1", "completion": "-1" } },
+                    { "id": "openai/gpt-4o", "name": "GPT-4o", "pricing": { "prompt": "0.0000025", "completion": "0.00001" } },
+                ],
+            }),
+        )
+    });
+    let models = server.llm.list_models(&json!({ "provider": "openrouter", "apiKey": "k" })).await.unwrap();
+    assert_eq!(models.iter().find(|m| m.id == "openrouter/auto").unwrap().pricing, None);
+    assert_eq!(models.iter().find(|m| m.id == "openai/gpt-4o").unwrap().pricing, Some(Pricing { in_per_m: 2.5, out_per_m: 10.0 }));
+    assert_eq!(server.last().url(), "https://openrouter.ai/api/v1/models");
 }
 
 #[tokio::test]
@@ -127,14 +156,18 @@ async fn nanogpt_list_models_requests_the_detailed_catalog_and_maps_its_fields()
 
 #[tokio::test]
 async fn gemini_catalog_entries_carry_reference_pricing() {
-    let llm = Llm::new(openchat_core::http::fetch_fn(|_| async { Err(FetchError::Network("unused".to_owned())) }));
-    let models = llm.map_gemini_models(&json!({
+    // The reference list cannot be fetched here: the prices are the built-in table's
+    let listing = |catalog: Value| {
+        Server::answering(move |seen| if seen.url().starts_with(BASE) { Response::json(200, &catalog) } else { Response::text(500, "") })
+    };
+    let server = listing(json!({
         "models": [
             { "name": "models/gemini-2.5-pro", "displayName": "Gemini 2.5 Pro", "inputTokenLimit": 1048576, "supportedGenerationMethods": ["generateContent"] },
             { "name": "models/embedding-001", "supportedGenerationMethods": ["embedContent"] },
             { "name": "models/some-unpriced-model", "supportedGenerationMethods": ["generateContent"] },
         ],
     }));
+    let models = server.llm.list_models(&config(json!({ "provider": "gemini" }))).await.unwrap();
     assert_eq!(ids(&models), ["gemini-2.5-pro", "some-unpriced-model"]);
     assert_eq!(models[0].pricing, lookup_model_pricing("gemini", "gemini-2.5-pro"));
     assert!(models[0].pricing.is_some());
@@ -142,20 +175,13 @@ async fn gemini_catalog_entries_carry_reference_pricing() {
     assert_eq!(models[0].name, "Gemini 2.5 Pro");
     assert_eq!(models[1].pricing, None);
     assert_eq!(models[1].name, "models/some-unpriced-model");
-    assert!(llm.map_gemini_models(&Value::Null).is_empty());
+    // A document without a list of models is an empty list
+    assert!(listing(Value::Null).llm.list_models(&config(json!({ "provider": "gemini" }))).await.unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn model_lists_claude_reports_its_own_context_window_openai_takes_it_from_the_catalog() {
-    let index = build_live_pricing_index(
-        &serde_json::from_value::<Vec<_>>(
-            json!([{ "id": "openai/gpt-4o", "context": 128000, "pricing": { "inPerM": 2.5, "outPerM": 10 } }]),
-        )
-        .unwrap(),
-    );
-    assert_eq!(lookup_live_context(Some(&index), "openai", "gpt-4o"), Some(json!(128000)));
-    assert_eq!(lookup_live_context(Some(&index), "openai", "gpt-unknown"), None);
-    let server = Server::answering(|seen| {
+/// A stand-in with OpenRouter's public list (one OpenAI model), Anthropic's list and OpenAI's.
+pub fn openrouter_anthropic_and_openai_lists() -> Server {
+    Server::answering(|seen| {
         let target = seen.url();
         if target.starts_with("https://openrouter.ai") {
             return Response::json(
@@ -173,47 +199,34 @@ async fn model_lists_claude_reports_its_own_context_window_openai_takes_it_from_
             200,
             &json!({ "data": [{ "id": "gpt-4o" }, { "id": "gpt-4o-realtime-preview" }, { "id": "text-embedding-3-small" }] }),
         )
-    });
+    })
+}
+
+#[tokio::test]
+async fn claudes_model_list_reports_its_own_context_window_and_display_name() {
+    let server = openrouter_anthropic_and_openai_lists();
     let claude = server.llm.list_models(&json!({ "provider": "claude", "apiKey": "k", "baseURL": "" })).await.unwrap();
     assert_eq!(claude[0].context, 1000000);
     assert_eq!(claude[0].name, "Claude Sonnet 5.5");
     let asked = server.all().into_iter().find(|seen| seen.url().contains("anthropic")).unwrap();
     assert_eq!(asked.url(), "https://api.anthropic.com/v1/models?limit=100");
     assert_eq!((asked.header("x-api-key"), asked.header("anthropic-version")), (Some("k"), Some("2023-06-01")));
+}
+
+#[tokio::test]
+async fn openais_model_list_holds_its_chat_models_with_window_and_price_from_the_reference_list() {
+    let server = openrouter_anthropic_and_openai_lists();
     let openai = server.llm.list_models(&json!({ "provider": "openai", "apiKey": "k", "baseURL": "" })).await.unwrap();
     assert_eq!(ids(&openai), ["gpt-4o"]);
     assert_eq!(openai[0].context, 128000);
-    // The price is the live catalog's too
+    // The price is the reference list's too
     assert_eq!(openai[0].pricing, Some(Pricing { in_per_m: 2.5, out_per_m: 10.0 }));
-    // The public catalog was fetched once for the two lists, without a key
-    let catalog: Vec<_> = server.all().into_iter().filter(|seen| seen.url().starts_with("https://openrouter.ai")).collect();
-    assert_eq!(catalog.len(), 1);
-    assert_eq!((catalog[0].url(), catalog[0].header("authorization")), ("https://openrouter.ai/api/v1/models", None));
 }
 
-#[tokio::test]
-async fn openrouter_negative_pricing_becomes_null() {
-    let server = Server::answering(|_| {
-        Response::json(
-            200,
-            &json!({
-                "data": [
-                    { "id": "openrouter/auto", "name": "Auto", "pricing": { "prompt": "-1", "completion": "-1" } },
-                    { "id": "openai/gpt-4o", "name": "GPT-4o", "pricing": { "prompt": "0.0000025", "completion": "0.00001" } },
-                ],
-            }),
-        )
-    });
-    let models = server.llm.list_models(&json!({ "provider": "openrouter", "apiKey": "k" })).await.unwrap();
-    assert_eq!(models.iter().find(|m| m.id == "openrouter/auto").unwrap().pricing, None);
-    assert_eq!(models.iter().find(|m| m.id == "openai/gpt-4o").unwrap().pricing, Some(Pricing { in_per_m: 2.5, out_per_m: 10.0 }));
-    assert_eq!(server.last().url(), "https://openrouter.ai/api/v1/models");
-}
-
-// --- Not in the JavaScript tests --------------------------------------------
+// --- The list as the page gets it --------------------------------------------
 
 #[tokio::test]
-async fn model_lists_are_in_the_order_locale_compare_put_them_in() {
+async fn model_lists_are_sorted_with_punctuation_ahead_of_digits_and_case_only_as_a_tie_break() {
     let server = Server::answering(|_| {
         let ids =
             ["vendor/model2", "vendor/model:free", "Vendor/alpha", "vendor/model", "vendor/Beta", "vendor/model-mini", "vendor/alpha"];
@@ -227,85 +240,17 @@ async fn model_lists_are_in_the_order_locale_compare_put_them_in() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_live_catalog_is_downloaded_once_for_lists_asked_for_together_and_kept_for_six_hours() {
-    let server = Server::answering(|seen| {
-        if seen.url().starts_with("https://openrouter.ai") {
-            return Response::json(
-                200,
-                &json!({ "data": [{ "id": "openai/gpt-4o", "context_length": 128000, "pricing": { "prompt": "0.000003", "completion": "0.00001" } }] }),
-            );
-        }
-        Response::json(200, &json!({ "data": [{ "id": "gpt-4o" }] }))
-    });
-    let catalog_fetches = || server.all().iter().filter(|seen| seen.url().starts_with("https://openrouter.ai")).count();
-    let openai = json!({ "provider": "openai", "apiKey": "k" });
-    let (a, b) = tokio::join!(server.llm.list_models(&openai), server.llm.list_models(&openai));
-    // Both lists carry the live price: neither was priced before the download landed
-    assert_eq!(a.unwrap()[0].pricing, Some(Pricing { in_per_m: 3.0, out_per_m: 10.0 }));
-    assert_eq!(b.unwrap()[0].pricing, Some(Pricing { in_per_m: 3.0, out_per_m: 10.0 }));
-    assert_eq!(catalog_fetches(), 1);
-    tokio::time::advance(Duration::from_secs(5 * 60 * 60)).await;
-    server.llm.list_models(&openai).await.unwrap();
-    assert_eq!(catalog_fetches(), 1);
-    tokio::time::advance(Duration::from_secs(61 * 60)).await;
-    server.llm.list_models(&openai).await.unwrap();
-    assert_eq!(catalog_fetches(), 2);
-    // OpenRouter's own list and NanoGPT's need no reference prices
-    server.llm.list_models(&json!({ "provider": "nanogpt", "apiKey": "k" })).await.unwrap();
-    assert_eq!(catalog_fetches(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_catalog_that_cannot_be_fetched_is_left_alone_for_ten_minutes_and_a_hung_list_times_out() {
-    let server = Server::new(|seen| {
-        if seen.url().starts_with("https://openrouter.ai") {
-            return Err(FetchError::Network("offline".to_owned()));
-        }
-        Ok(Response::json(200, &json!({ "data": [{ "id": "gpt-4o" }] })))
-    });
-    let catalog_fetches = || server.all().iter().filter(|seen| seen.url().starts_with("https://openrouter.ai")).count();
-    let openai = json!({ "provider": "openai", "apiKey": "k" });
-    let models = server.llm.list_models(&openai).await.unwrap();
-    assert_eq!(models[0].pricing, lookup_model_pricing("openai", "gpt-4o"));
-    server.llm.list_models(&openai).await.unwrap();
-    assert_eq!(catalog_fetches(), 1);
-    tokio::time::advance(Duration::from_secs(11 * 60)).await;
-    server.llm.list_models(&openai).await.unwrap();
-    assert_eq!(catalog_fetches(), 2);
-
-    // A list that never answers: fifteen seconds, then the static one
-    let hung = Server::answering(|_| Response::stream(200, futures_util::stream::pending()));
-    let started = tokio::time::Instant::now();
-    let models = hung.llm.list_models(&config(json!({ "provider": "nanogpt" }))).await.unwrap();
-    assert_eq!(ids(&models), fallback_model_ids("nanogpt"));
-    assert_eq!(started.elapsed(), Duration::from_secs(15));
+#[test]
+fn a_model_reaches_the_page_as_id_name_context_image_output_and_pricing() {
+    let model = ModelInfo { id: "m".into(), name: "M".into(), context: json!(8000), image_output: false, pricing: None };
+    assert_eq!(serde_json::to_string(&model).unwrap(), r#"{"id":"m","name":"M","context":8000,"imageOutput":false,"pricing":null}"#);
 }
 
 #[tokio::test]
-async fn the_connection_test_asks_for_two_letters_in_one_piece() {
-    let server = start_mock_server();
-    let cfg = config(json!({ "model": "some/model" }));
-    let result = server.llm.test_connection(&cfg).await.unwrap();
-    assert!(result.ok);
-    assert_eq!(result.sample, "Hello complete");
-    let value = serde_json::to_value(&result).unwrap();
-    assert_eq!(value.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "latencyMs", "sample"]);
-    let body = server.last().body;
-    assert_eq!(body["messages"], json!([{ "role": "user", "content": "Say \"ok\" and nothing else." }]));
-    assert_eq!((&body["max_tokens"], &body["stream"], body.get("stop"), body.get("seed")), (&json!(512), &json!(false), None, None));
-    // The rest of the user's settings go along
-    assert_eq!(body["temperature"], 0.7);
-    // A rejected key is the provider's error
-    let err = server.llm.test_connection(&config(json!({ "model": "error-model" }))).await.unwrap_err();
-    assert_eq!(err.status, 401);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_connection_test_gives_up_after_thirty_seconds() {
-    let server = Server::answering(|_| Response::stream(200, futures_util::stream::pending()));
-    let started = tokio::time::Instant::now();
-    let err = server.llm.test_connection(&config(json!({}))).await.unwrap_err();
-    assert_eq!(err.kind, LlmErrorKind::TimedOut);
-    assert_eq!(started.elapsed(), Duration::from_secs(30));
+async fn a_model_list_can_be_fetched_on_another_task() {
+    // The app spawns every request: the future has to be Send
+    let server = every_provider();
+    let listing = server.llm.clone();
+    let listed = tokio::spawn(async move { listing.list_models(&config(json!({ "provider": "novelai" }))).await });
+    assert_eq!(listed.await.unwrap().unwrap().len(), 8);
 }

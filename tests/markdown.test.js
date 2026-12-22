@@ -1,3 +1,9 @@
+// src/renderer/js/markdown.js: message text to HTML. What each construct
+// renders to, that nothing in the text can become markup of its own (escaping,
+// link schemes, attribute values), and the cases a line-by-line renderer gets
+// wrong easily: lists across blank lines, tables next to prose, asterisks and
+// underscores that are not emphasis.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderMarkdown } from '../src/renderer/js/markdown.js';
@@ -8,28 +14,18 @@ test('escapes HTML in input', () => {
   assert.match(html, /&lt;script&gt;/);
 });
 
-test('quoted text gets dialogue styling', () => {
-  const html = renderMarkdown('She said "hello there" softly.');
-  assert.match(html, /<span class='md-quote'>"hello there"<\/span>/);
+test('quotation marks are text: quoted passages are left as typed', () => {
+  assert.equal(renderMarkdown('She said "hello there" softly.'), '<p>She said "hello there" softly.</p>');
+  assert.equal(renderMarkdown('彼女は「こんにちは」と言った。'), '<p>彼女は「こんにちは」と言った。</p>');
+  assert.equal(renderMarkdown('她说：“你好。”'), '<p>她说：“你好。”</p>');
+  // A quotation mark with no partner, however long the line
+  const open = `"${'a'.repeat(30_000)}`;
+  assert.equal(renderMarkdown(open), `<p>${open}</p>`);
 });
 
-test('CJK quotes get dialogue styling', () => {
-  assert.match(renderMarkdown('彼女は「こんにちは」と言った。'), /<span class='md-quote'>「こんにちは」<\/span>/);
-  assert.match(renderMarkdown('『二重かぎ括弧』も対話。'), /<span class='md-quote'>『二重かぎ括弧』<\/span>/);
-  assert.match(renderMarkdown('她说：“你好。”'), /<span class='md-quote'>“你好。”<\/span>/);
-  // Unpaired brackets stay plain
-  assert.doesNotMatch(renderMarkdown('片方だけ「の括弧'), /md-quote/);
-});
-
-test('single asterisk italic is action text', () => {
-  const html = renderMarkdown('*walks to the door*');
-  assert.match(html, /<em class='md-action'>walks to the door<\/em>/);
-});
-
-test('asterisk-quoted is italic dialogue', () => {
-  const html = renderMarkdown('*"whispered words"*');
-  // Inner quote span nesting is fine — both carry the dialogue color
-  assert.match(html, /<em class='md-quote'>.*"whispered words".*<\/em>/);
+test('text between single asterisks is italic, a quotation included', () => {
+  assert.equal(renderMarkdown('*walks to the door*'), '<p><em>walks to the door</em></p>');
+  assert.equal(renderMarkdown('*"whispered words"*'), '<p><em>"whispered words"</em></p>');
 });
 
 test('bold, headers, code, blockquote, lists, hr', () => {
@@ -57,7 +53,7 @@ test('fenced code blocks preserve content without inline formatting', () => {
 test('inline code protects content from formatting', () => {
   const html = renderMarkdown('use `*args*` here');
   assert.match(html, /<code>\*args\*<\/code>/);
-  assert.doesNotMatch(html, /md-action/);
+  assert.doesNotMatch(html, /<em>/);
 });
 
 test('plain numbers are untouched', () => {
@@ -203,14 +199,14 @@ test('numbered lists keep their numbers across blank lines and code blocks', () 
 test('emphasis: nesting, underscores, and asterisks that are not emphasis', () => {
   assert.equal(
     renderMarkdown('**bold with *em* inside**'),
-    "<p><strong>bold with <em class='md-action'>em</em> inside</strong></p>"
+    '<p><strong>bold with <em>em</em> inside</strong></p>'
   );
   assert.equal(renderMarkdown('area = 2 * 3 * 4'), '<p>area = 2 * 3 * 4</p>');
   assert.equal(renderMarkdown('a ** b ** c'), '<p>a ** b ** c</p>');
-  assert.match(renderMarkdown('this is _italic_ and __bold__'), /<em class='md-action'>italic<\/em> and <strong>bold<\/strong>/);
+  assert.match(renderMarkdown('this is _italic_ and __bold__'), /<em>italic<\/em> and <strong>bold<\/strong>/);
   // Underscores inside words are part of the name
   assert.equal(renderMarkdown('call my_var_name and other_thing_'), '<p>call my_var_name and other_thing_</p>');
-  assert.match(renderMarkdown('***both***'), /<em class='md-action'><strong>both<\/strong><\/em>/);
+  assert.match(renderMarkdown('***both***'), /<em><strong>both<\/strong><\/em>/);
 });
 
 test('bare-URL autolink keeps text after angle brackets and stops at quotes', () => {
@@ -224,14 +220,6 @@ test('bare-URL autolink keeps text after angle brackets and stops at quotes', ()
   );
   assert.equal(
     renderMarkdown('Visit https://example.com"hello"'),
-    "<p>Visit <a class='md-link' href='https://example.com'>https://example.com</a><span class='md-quote'>\"hello\"</span></p>"
+    "<p>Visit <a class='md-link' href='https://example.com'>https://example.com</a>\"hello\"</p>"
   );
-});
-
-test('unclosed double quote does not suffer quadratic backtracking', () => {
-  const start = performance.now();
-  const input = `"${'a'.repeat(30_000)}`;
-  const html = renderMarkdown(input);
-  assert.ok(performance.now() - start < 500, 'quote scan should run in linear time');
-  assert.equal(html, `<p>${input}</p>`);
 });

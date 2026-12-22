@@ -1,13 +1,22 @@
 // The search dialog: find text in this conversation or in all of them, and
-// go to the message.
+// go to the message. This conversation is searched here, in memory; all of
+// them are searched by the Rust side (`window.tavern.chats.search`), which
+// resolves to at most 200 hits: [{file, index, title, name, isUser, snippet}].
 
-import { activateOnEnter, hooks, showChatView } from '../session.js';
-import { clear, el, escapeHtml, modal } from '../../../util.js';
+import { hooks, showChatView } from '../session.js';
+import { activateOnEnter, clear, el, escapeHtml } from '../../../util.js';
+import { modal } from '../../../dialogs.js';
 import { foldText } from '../../../../../shared/text.js';
 import { openConversation } from '../conversations.js';
 import { state } from '../../../state.js';
 import { t } from '../../../../../shared/i18n.js';
 
+/**
+ * Open the search dialog. `initialQuery` is searched for at once when it is
+ * not empty (the sidebar's search field passes what was typed there).
+ * `initialScope` is 'current' (the conversation on screen) or 'all' (every
+ * conversation); the user can change it in the dialog.
+ */
 export function openSearch(initialQuery = '', initialScope = 'current') {
   const content = el('div', {}, el('h2', {}, t('chat.search')));
   const input = el('input', { type: 'text', placeholder: t('chat.searchMessages'), value: initialQuery });
@@ -21,8 +30,9 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
   const results = el('div', { class: 'search-results' });
   content.append(el('div', { class: 'form-inline' }, input, scope), results);
 
-  // Query token: a slow global search that resolves after the user typed
-  // more must not paint stale rows over the newer query's results.
+  // A sequence token (see session.js): a slow search of all conversations
+  // that comes back after the user typed more must not paint its rows over
+  // the newer query's results.
   let querySeq = 0;
   let timer;
   const overlay = modal(content, {
@@ -44,8 +54,8 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
       const matches = [];
       const folded = foldText(q);
       const messages = state.currentChat.messages;
-      // Same cap as global search: a common word in a huge chat would
-      // otherwise build thousands of result rows in one synchronous pass
+      // The same cap as the search of all conversations: a common word in a
+      // huge chat would otherwise build thousands of rows in one synchronous pass
       for (let index = 0; index < messages.length && matches.length < 200; index++) {
         const m = messages[index];
         if (foldText(m.mes ?? '').includes(folded)) matches.push({ m, index });
@@ -63,7 +73,6 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
         );
       }
     } else {
-      // "All chats" means every conversation with the assistant
       const hits = await window.tavern.chats.search(q);
       if (mine !== querySeq) return; // superseded by a newer query
       if (!hits.length) results.append(el('p', { style: { color: 'var(--text-dim)' } }, t('common.noMatches')));
@@ -71,8 +80,8 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
         results.append(
           // Which conversation (by its title, when it has one), and who said it
           searchRow(hit.title ? `${hit.title} · ${hit.name}` : hit.name, hit.snippet, q, async () => {
-            // openChatOf brings the chat view up; the jump only happens if
-            // the conversation really got on screen
+            // openConversation brings the chat view up; the jump only happens
+            // if the conversation really got on screen
             overlay.close();
             if (await openConversation(hit.file)) hooks.jumpToMessage(hit.index);
           })

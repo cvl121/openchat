@@ -1,46 +1,114 @@
-//! Minimal read-only ZIP parser for provider responses that come back as an
-//! archive (NovelAI wraps generated images in one). Walks the central
-//! directory, the only place sizes are reliable when entries were written
-//! with data descriptors, and inflates each entry.
+//! A minimal reader of ZIP archives, for a provider's response that comes back as one (NovelAI
+//! wraps the images it generated in an archive). The one thing the rest of the app asks of it is
+//! [`zip_image_data_urls`].
+//!
+//! It reads the central directory, the list of entries at the archive's end, and not the entries'
+//! own headers one after the other: an archive that was written as a stream has zero for the
+//! sizes in each entry's header (they follow the data, in a "data descriptor"), and only the
+//! central directory has them right. Only what such a response needs is here: entries that are
+//! stored or deflated. Another compression method is refused by name; encryption and ZIP64 are
+//! not known to this reader, and an archive that uses them does not come out as images.
+//!
+//! The archive is input from the network, so every offset in it is checked against the buffer
+//! and what an entry inflates to is bounded (`MAX_ENTRY_BYTES`, `MAX_TOTAL_BYTES`).
 
 use crate::error::{Error, Result};
-use crate::shared::image_mime;
+use crate::filenames::extension;
+use crate::image_types::image_mime;
 use base64::Engine;
 use std::io::Read;
 
+// The signature each kind of record starts with ("PK" and two more bytes, little-endian)
 const SIG_EOCD: u32 = 0x0605_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
 const SIG_LOCAL: u32 = 0x0403_4b50;
+
+// Compression methods
 const METHOD_STORED: u16 = 0;
 const METHOD_DEFLATE: u16 = 8;
 
-// A few kilobytes of deflate can expand to gigabytes. Generated images are a
-// few MB each, so anything past these bounds is a broken or hostile archive.
-pub const MAX_ZIP_ENTRY_BYTES: usize = 128 * 1024 * 1024;
-pub const MAX_ZIP_TOTAL_BYTES: usize = 512 * 1024 * 1024;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZipEntry {
-    pub name: String,
-    pub data: Vec<u8>,
+/// The end-of-central-directory record, the last thing in an archive: where its fields are,
+/// counted in bytes from the record's signature. Every number in an archive is little-endian.
+mod end_record {
+    /// The record's length without the comment that may follow it.
+    pub const LEN: usize = 22;
+    /// u16: how many entries the central directory has.
+    pub const ENTRY_COUNT: usize = 10;
+    /// u32: where the central directory starts, from the start of the archive.
+    pub const DIRECTORY_OFFSET: usize = 16;
+    /// u16: the length of the comment that follows the record.
+    pub const COMMENT_LEN: usize = 20;
+    /// The longest comment there can be (its length is a u16).
+    pub const MAX_COMMENT_LEN: usize = 65535;
 }
 
+/// One entry's header in the central directory: where its fields are, from its signature.
+mod central_header {
+    /// The header's length without the name, extra field and comment that follow it.
+    pub const LEN: usize = 46;
+    /// u16: the compression method.
+    pub const METHOD: usize = 10;
+    /// u32: how many bytes the entry's data takes in the archive.
+    pub const COMPRESSED_SIZE: usize = 20;
+    /// u16: the length of the name.
+    pub const NAME_LEN: usize = 28;
+    /// u16: the length of the extra field.
+    pub const EXTRA_LEN: usize = 30;
+    /// u16: the length of the comment.
+    pub const COMMENT_LEN: usize = 32;
+    /// u32: where the entry's local header starts, from the start of the archive.
+    pub const LOCAL_OFFSET: usize = 42;
+}
+
+/// The local header that stands before an entry's data: where its fields are, from its signature.
+mod local_header {
+    /// The header's length without the name and extra field that follow it.
+    pub const LEN: usize = 30;
+    /// u32: the size of the data, which is zero when a data descriptor follows the data.
+    #[cfg(test)]
+    pub const COMPRESSED_SIZE: usize = 18;
+    /// u16: the length of the name.
+    pub const NAME_LEN: usize = 26;
+    /// u16: the length of the extra field.
+    pub const EXTRA_LEN: usize = 28;
+}
+
+/// The most one entry may inflate to. A few kilobytes of deflate can expand to gigabytes, and a
+/// generated image is a few megabytes: anything past this is a broken or hostile archive.
+const MAX_ENTRY_BYTES: usize = 128 * 1024 * 1024;
+
+/// The most all entries of one archive may inflate to together, for the same reason.
+const MAX_TOTAL_BYTES: usize = 512 * 1024 * 1024;
+
+/// One file of an archive, inflated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ZipEntry {
+    /// The entry's name: a path with `/` between its parts.
+    name: String,
+    /// The file's contents.
+    data: Vec<u8>,
+}
+
+/// How much an archive may inflate to. The default is what the app reads with; a test sets
+/// small ones.
 #[derive(Debug, Clone, Copy)]
-pub struct ZipLimits {
-    pub max_entry_bytes: usize,
-    pub max_total_bytes: usize,
+struct ZipLimits {
+    max_entry_bytes: usize,
+    max_total_bytes: usize,
 }
 
 impl Default for ZipLimits {
     fn default() -> Self {
-        Self { max_entry_bytes: MAX_ZIP_ENTRY_BYTES, max_total_bytes: MAX_ZIP_TOTAL_BYTES }
+        Self { max_entry_bytes: MAX_ENTRY_BYTES, max_total_bytes: MAX_TOTAL_BYTES }
     }
 }
 
+/// The little-endian u16 at `at`, or `None` past the end of the buffer.
 fn u16_at(buf: &[u8], at: usize) -> Option<usize> {
     Some(usize::from(u16::from_le_bytes(buf.get(at..at + 2)?.try_into().ok()?)))
 }
 
+/// The little-endian u32 at `at`, or `None` past the end of the buffer.
 fn u32_at(buf: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(buf.get(at..at + 4)?.try_into().ok()?))
 }
@@ -48,49 +116,52 @@ fn u32_at(buf: &[u8], at: usize) -> Option<u32> {
 /// The entries of a zip archive, in archive order. Directories are skipped.
 /// Fails on a malformed archive, an unsupported compression method, or an
 /// entry (or the archive as a whole) that inflates past the size bounds.
-pub fn zip_entries(buf: &[u8], limits: ZipLimits) -> Result<Vec<ZipEntry>> {
-    // End-of-central-directory record: fixed 22 bytes plus an optional comment
-    // of up to 65535 bytes, so scan backwards from the end.
+fn zip_entries(buf: &[u8], limits: ZipLimits) -> Result<Vec<ZipEntry>> {
+    // The end record is the last thing in the archive, but a comment of unknown length may
+    // follow it: look for its signature from the end backwards, and take the first one whose
+    // comment length reaches exactly to the end of the buffer.
     let not_zip = || Error::new("not a zip archive");
-    let min_eocd = buf.len().checked_sub(22).ok_or_else(not_zip)?;
-    let eocd = (min_eocd.saturating_sub(65535)..=min_eocd)
+    let last_start = buf.len().checked_sub(end_record::LEN).ok_or_else(not_zip)?;
+    let end = (last_start.saturating_sub(end_record::MAX_COMMENT_LEN)..=last_start)
         .rev()
-        .find(|&i| u32_at(buf, i) == Some(SIG_EOCD) && u16_at(buf, i + 20) == Some(buf.len() - (i + 22)))
+        .find(|&i| u32_at(buf, i) == Some(SIG_EOCD) && u16_at(buf, i + end_record::COMMENT_LEN) == Some(buf.len() - (i + end_record::LEN)))
         .ok_or_else(not_zip)?;
     let corrupt = || Error::new("corrupt zip central directory");
-    let count = u16_at(buf, eocd + 10).ok_or_else(corrupt)?;
-    let mut offset = u32_at(buf, eocd + 16).ok_or_else(corrupt)? as usize;
+    let count = u16_at(buf, end + end_record::ENTRY_COUNT).ok_or_else(corrupt)?;
+    let mut offset = u32_at(buf, end + end_record::DIRECTORY_OFFSET).ok_or_else(corrupt)? as usize;
     let mut entries = Vec::new();
     let mut total = 0usize;
     for _ in 0..count {
-        if u32_at(buf, offset) != Some(SIG_CENTRAL) || offset + 46 > buf.len() {
+        if u32_at(buf, offset) != Some(SIG_CENTRAL) || offset + central_header::LEN > buf.len() {
             return Err(corrupt());
         }
-        let method = u16_at(buf, offset + 10).ok_or_else(corrupt)? as u16;
-        let compressed_size = u32_at(buf, offset + 20).ok_or_else(corrupt)? as usize;
-        let name_len = u16_at(buf, offset + 28).ok_or_else(corrupt)?;
-        let extra_len = u16_at(buf, offset + 30).ok_or_else(corrupt)?;
-        let comment_len = u16_at(buf, offset + 32).ok_or_else(corrupt)?;
-        let local_offset = u32_at(buf, offset + 42).ok_or_else(corrupt)? as usize;
-        let name_bytes = buf.get(offset + 46..offset + 46 + name_len).ok_or_else(corrupt)?;
-        if offset + 46 + name_len + extra_len + comment_len > buf.len() {
+        let method = u16_at(buf, offset + central_header::METHOD).ok_or_else(corrupt)? as u16;
+        let compressed_size = u32_at(buf, offset + central_header::COMPRESSED_SIZE).ok_or_else(corrupt)? as usize;
+        let name_len = u16_at(buf, offset + central_header::NAME_LEN).ok_or_else(corrupt)?;
+        let extra_len = u16_at(buf, offset + central_header::EXTRA_LEN).ok_or_else(corrupt)?;
+        let comment_len = u16_at(buf, offset + central_header::COMMENT_LEN).ok_or_else(corrupt)?;
+        let local_offset = u32_at(buf, offset + central_header::LOCAL_OFFSET).ok_or_else(corrupt)? as usize;
+        let name_start = offset + central_header::LEN;
+        let name_bytes = buf.get(name_start..name_start + name_len).ok_or_else(corrupt)?;
+        let next_header = name_start + name_len + extra_len + comment_len;
+        if next_header > buf.len() {
             return Err(corrupt());
         }
         let name = String::from_utf8_lossy(name_bytes).into_owned();
-        offset += 46 + name_len + extra_len + comment_len;
+        offset = next_header;
         if name.ends_with('/') {
             continue;
         }
         let corrupt_entry = || Error::new(format!("corrupt zip entry: {name}"));
-        if u32_at(buf, local_offset) != Some(SIG_LOCAL) || local_offset + 30 > buf.len() {
+        if u32_at(buf, local_offset) != Some(SIG_LOCAL) || local_offset + local_header::LEN > buf.len() {
             return Err(corrupt_entry());
         }
         // The local header's own name/extra lengths can differ from the central
         // directory's, so the data offset must come from the local header.
         let data_start = local_offset
-            + 30
-            + u16_at(buf, local_offset + 26).ok_or_else(corrupt_entry)?
-            + u16_at(buf, local_offset + 28).ok_or_else(corrupt_entry)?;
+            + local_header::LEN
+            + u16_at(buf, local_offset + local_header::NAME_LEN).ok_or_else(corrupt_entry)?
+            + u16_at(buf, local_offset + local_header::EXTRA_LEN).ok_or_else(corrupt_entry)?;
         let raw = buf.get(data_start..data_start + compressed_size).ok_or_else(|| Error::new(format!("truncated zip entry: {name}")))?;
         let too_large = || Error::new(format!("zip entry too large: {name}"));
         let budget = limits.max_entry_bytes.min(limits.max_total_bytes.saturating_sub(total));
@@ -120,32 +191,34 @@ pub fn zip_entries(buf: &[u8], limits: ZipLimits) -> Result<Vec<ZipEntry>> {
     Ok(entries)
 }
 
-/// What follows the last dot of a path's last part, in lower case ("" where there is none).
-fn extension(name: &str) -> String {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    match base.rfind('.') {
-        Some(dot) if dot > 0 => base[dot + 1..].to_lowercase(),
-        _ => String::new(),
-    }
-}
-
-/// Image files in a zip archive as data URLs, in archive order.
+/// The image files of a zip archive as data URLs, in the archive's order. An entry is an image
+/// by the extension of its name's last part ([`crate::image_types`]); every other entry is left
+/// out. Fails when the archive cannot be read or inflates past the size bounds.
 pub fn zip_image_data_urls(buf: &[u8]) -> Result<Vec<String>> {
     Ok(zip_entries(buf, ZipLimits::default())?
         .into_iter()
         .filter_map(|entry| {
-            let mime = image_mime(&extension(&entry.name))?;
+            let file_name = entry.name.rsplit('/').next().unwrap_or(&entry.name);
+            let mime = image_mime(&extension(file_name))?;
             Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&entry.data)))
         })
         .collect())
 }
 
-/// A tiny zip writer for tests (this crate's and the request builders'):
-/// archives the way real producers write them, optionally deflated,
-/// optionally with data descriptors (sizes zeroed in the local header, as
-/// NovelAI's streaming zipper writes them).
+/// A small writer of zip archives, for tests: this crate's, and those of the crate that reads a
+/// provider's archive (`openchat-llm`), which is why the module is compiled into the crate and
+/// not behind `#[cfg(test)]`. Nothing outside a test calls it.
 pub mod testing {
+    use super::{METHOD_DEFLATE, METHOD_STORED, SIG_CENTRAL, SIG_EOCD, SIG_LOCAL};
     use std::io::Write;
+
+    /// The signature of a data descriptor: the sizes and checksum that follow an entry's data
+    /// when its local header could not have them yet.
+    const SIG_DESCRIPTOR: u32 = 0x0807_4b50;
+    /// The flag bit that says a data descriptor follows the data.
+    const FLAG_DESCRIPTOR: u16 = 0x0008;
+    /// The ZIP version an archive of this kind needs to be read (2.0).
+    const VERSION: u16 = 20;
 
     fn crc32(data: &[u8]) -> u32 {
         let mut crc = !0u32;
@@ -158,11 +231,16 @@ pub mod testing {
         !crc
     }
 
+    /// An archive of `entries` (name, contents), written the way real producers write one.
+    /// `deflate` compresses every entry (they are stored otherwise). `descriptor` writes each
+    /// entry as a streaming producer does: zero for the sizes and the checksum in its local
+    /// header, and the real ones in a data descriptor after the data, which is how NovelAI's
+    /// archives arrive.
     pub fn make_zip(entries: &[(&str, &[u8])], deflate: bool, descriptor: bool) -> Vec<u8> {
         let mut parts: Vec<u8> = Vec::new();
         let mut central: Vec<u8> = Vec::new();
-        let flags: u16 = if descriptor { 0x0008 } else { 0 };
-        let method: u16 = if deflate { 8 } else { 0 };
+        let flags: u16 = if descriptor { FLAG_DESCRIPTOR } else { 0 };
+        let method: u16 = if deflate { METHOD_DEFLATE } else { METHOD_STORED };
         for (name, raw) in entries {
             let stored = if deflate {
                 let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
@@ -174,8 +252,9 @@ pub mod testing {
             let crc = crc32(raw);
             let offset = parts.len() as u32;
             let (crc_here, stored_here, raw_here) = if descriptor { (0, 0, 0) } else { (crc, stored.len() as u32, raw.len() as u32) };
-            parts.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-            parts.extend_from_slice(&20u16.to_le_bytes());
+            // The local header, the name, the data
+            parts.extend_from_slice(&SIG_LOCAL.to_le_bytes());
+            parts.extend_from_slice(&VERSION.to_le_bytes());
             parts.extend_from_slice(&flags.to_le_bytes());
             parts.extend_from_slice(&method.to_le_bytes());
             parts.extend_from_slice(&[0; 4]); // time, date
@@ -183,21 +262,22 @@ pub mod testing {
             parts.extend_from_slice(&stored_here.to_le_bytes());
             parts.extend_from_slice(&raw_here.to_le_bytes());
             parts.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            parts.extend_from_slice(&0u16.to_le_bytes());
+            parts.extend_from_slice(&0u16.to_le_bytes()); // no extra field
             parts.extend_from_slice(name.as_bytes());
             parts.extend_from_slice(&stored);
             if descriptor {
-                parts.extend_from_slice(&0x0807_4b50u32.to_le_bytes());
+                parts.extend_from_slice(&SIG_DESCRIPTOR.to_le_bytes());
                 parts.extend_from_slice(&crc.to_le_bytes());
                 parts.extend_from_slice(&(stored.len() as u32).to_le_bytes());
                 parts.extend_from_slice(&(raw.len() as u32).to_le_bytes());
             }
-            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
-            central.extend_from_slice(&20u16.to_le_bytes());
+            // The entry's header in the central directory
+            central.extend_from_slice(&SIG_CENTRAL.to_le_bytes());
+            central.extend_from_slice(&VERSION.to_le_bytes()); // made by
+            central.extend_from_slice(&VERSION.to_le_bytes()); // needed to read
             central.extend_from_slice(&flags.to_le_bytes());
             central.extend_from_slice(&method.to_le_bytes());
-            central.extend_from_slice(&[0; 4]);
+            central.extend_from_slice(&[0; 4]); // time, date
             central.extend_from_slice(&crc.to_le_bytes());
             central.extend_from_slice(&(stored.len() as u32).to_le_bytes());
             central.extend_from_slice(&(raw.len() as u32).to_le_bytes());
@@ -209,13 +289,14 @@ pub mod testing {
         let central_offset = parts.len() as u32;
         let mut out = parts;
         out.extend_from_slice(&central);
-        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-        out.extend_from_slice(&[0; 4]);
+        // The end record
+        out.extend_from_slice(&SIG_EOCD.to_le_bytes());
+        out.extend_from_slice(&[0; 4]); // disk numbers
         out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
         out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
         out.extend_from_slice(&(central.len() as u32).to_le_bytes());
         out.extend_from_slice(&central_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // no comment
         out
     }
 }
@@ -249,7 +330,7 @@ mod tests {
         let big: Vec<u8> = b"abc".iter().copied().cycle().take(50_000).collect();
         let zip = make_zip(&[("image_0.png", &big)], true, true);
         // The local header really does carry zero sizes, as NovelAI's archives do
-        assert_eq!(u32_at(&zip, 18), Some(0));
+        assert_eq!(u32_at(&zip, local_header::COMPRESSED_SIZE), Some(0));
         let entries = all(&zip).unwrap();
         assert_eq!(entries[0].name, "image_0.png");
         assert_eq!(entries[0].data, big);
@@ -262,7 +343,8 @@ mod tests {
         assert!(all(b"not a zip at all").unwrap_err().message().contains("not a zip"));
         assert!(all(b"").unwrap_err().message().contains("not a zip"));
         let mut bzip = make_zip(&[("f", b"x")], false, false);
-        let at = bzip.len() - 22 - 46 - 1 + 10; // central directory method
+        // One entry with a one-character name: its header is the last thing before the end record
+        let at = bzip.len() - end_record::LEN - (central_header::LEN + 1) + central_header::METHOD;
         bzip[at..at + 2].copy_from_slice(&12u16.to_le_bytes());
         assert!(all(&bzip).unwrap_err().message().contains("unsupported zip compression method 12"));
     }
@@ -304,7 +386,7 @@ mod tests {
         fake.extend_from_slice(&[0; 18]);
         fake.extend_from_slice(b"comment!");
         let mut with_comment = zip.clone();
-        let at = zip.len() - 2;
+        let at = zip.len() - end_record::LEN + end_record::COMMENT_LEN;
         with_comment[at..].copy_from_slice(&(fake.len() as u16).to_le_bytes());
         with_comment.extend_from_slice(&fake);
         assert_eq!(all(&with_comment).unwrap().len(), 3);

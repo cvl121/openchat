@@ -1,3 +1,8 @@
+// src/renderer/js/streamSplit.js: where a reply that is still streaming can be
+// cut so that the part before the cut is never rendered again. The rule that
+// matters is checked against markdown.js itself: rendering the two sides of a
+// cut gives the same HTML as rendering the whole text.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { stableBoundary } from '../src/renderer/js/streamSplit.js';

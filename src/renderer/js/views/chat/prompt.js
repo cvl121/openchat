@@ -3,34 +3,38 @@
 // question, attachments read back from disk, and the context size the model
 // allows.
 
+/** @typedef {import('../../model.js').Conversation} Conversation */
+/** @typedef {import('../../model.js').Message} Message */
+
+import { state, userName } from '../../state.js';
 import {
-  ASSISTANT_CHARACTER,
   PROVIDERS,
-  chatSystemPrompt,
-  devLog,
   knownModelContext,
   knownModelPricing,
   rememberModelContext,
   rememberModelPricing,
-  state,
-  userName,
   isCliAgent,
-} from '../../state.js';
+} from '../../config.js';
+import { chatSystemPrompt } from '../../prompts.js';
+import { devLog } from '../../devLog.js';
 import { buildMessages } from '../../promptBuilder.js';
-import { estimateTokens } from '../../util.js';
+import { estimateTokens } from '../../tokens.js';
 import { recallQuery, recalledForPrompt } from '../../recall.js';
 import { attachmentForAgent } from '../../../../shared/cliAgents.js';
+import { ASSISTANT_NAME } from '../../../../shared/assistant.js';
 
 // Prompt-ready upload contents, LRU-capped: image entries are base64 data
 // URLs that can run tens of MB each, so an unbounded cache leaks memory over
 // a long session. Map iteration order doubles as recency (see resolveAttachments).
-const resolvedUploads = new Map(); // upload file -> {kind, dataURL?|text?} for prompt building
+const resolvedUploads = new Map(); // upload file -> {kind, dataURL?|text?}, what files.readUpload returned
 
 const RESOLVED_UPLOADS_MAX = 32;
 
 /**
  * Copy history messages, resolving upload attachments into prompt-ready data
- * (images → data URLs, text files → contents). Cached per upload file.
+ * (images → data URLs, text files → contents): a message with attachments
+ * comes back as a copy that carries them as `_attachments`, the stored
+ * message is not touched. Cached per upload file.
  * Messages that cannot survive context trimming skip resolution entirely:
  * reading and base64-encoding images that will be dropped costs disk reads,
  * IPC copies, and LRU churn on every send. Twice the window is a conservative
@@ -136,8 +140,19 @@ export async function resolveContextSize(config) {
 /**
  * Assemble the prompt for a conversation: compressed messages as their
  * summary, the verbatim tail with attachments resolved, and the system
- * prompt and conversation instructions around it.
- * `historyUpTo` bounds the history (exclusive) for regenerate/continue.
+ * prompt and conversation instructions around it. Resolves to the messages
+ * for `window.tavern.llm.send`.
+ *
+ * @param {object} args
+ * @param {Conversation} args.chat
+ * @param {object} args.config       the request config (config.js `apiConfig`), its `params.context_size`
+ *   already resolved (`resolveContextSize`)
+ * @param {number|null} [args.historyUpTo]  send only the messages before this index: the message being
+ *   regenerated, or the one after the reply being continued. null: all of them.
+ * @param {object} [args.stats]      filled in: promptBuilder.js's `PromptStats`, plus `sources`, the
+ *   recalled passages that are in the prompt ([{kind, ref, title, seq}])
+ * @param {boolean} [args.continuation]  the last message sent is a partial reply to continue
+ * @param {boolean} [args.recall]    false leaves recall out (an image turn has no question to look up)
  */
 export async function buildChatPrompt({ chat, config, historyUpTo = null, stats = {}, continuation = false, recall = true }) {
   const summary = chat.metadata.summary?.text ?? '';
@@ -147,19 +162,20 @@ export async function buildChatPrompt({ chat, config, historyUpTo = null, stats 
   const forAgent = isCliAgent(config.provider) ? { readable: state.settings.cliAgents?.dataAccess === true } : null;
   const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size, forAgent);
   const passages = recall ? await recallPassages(chat, history, summaryStart) : [];
+  // The instructions are stored as `authorsNote`: the conversation file is in
+  // SillyTavern's chat format, which has that key for text placed a number of
+  // messages from the end (see model.js)
+  const instructions = chat.metadata.authorsNote;
   const messages = buildMessages({
-    character: ASSISTANT_CHARACTER.card.data,
-    chatHistory,
+    assistantName: ASSISTANT_NAME,
     userName: userName(),
-    systemPromptOverride: chatSystemPrompt(),
-    authorsNote: chat.metadata.authorsNote?.text ?? '',
-    authorsNoteDepth: chat.metadata.authorsNote?.depth ?? 4,
+    systemPrompt: chatSystemPrompt(),
+    chatHistory,
+    instructions: instructions?.text ?? '',
+    instructionsDepth: instructions?.depth ?? 4,
     summary,
     contextSize: config.params.context_size,
     maxResponseTokens: config.params.max_tokens,
-    // History goes out as typed: "{{user}}" in a question about templates is
-    // the user's own text, not a placeholder to fill in
-    substituteHistory: false,
     continuation,
     pdfInput: !!PROVIDERS[config.provider]?.pdfInput,
     retrieved: passages.map((passage) => recalledForPrompt(passage, chat.file)),

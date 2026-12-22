@@ -1,3 +1,8 @@
+// src/shared/providers.js, the provider table: that every entry has what the
+// page and the Rust side read from it, which providers the chat and the image
+// button may use, and that the NovelAI option tables are consistent with
+// their defaults.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -23,7 +28,7 @@ test('every provider has a label, an https baseURL, and a defaultModel', () => {
     const p = PROVIDERS[id];
     assert.ok(typeof p.label === 'string' && p.label.trim(), `${id}: label`);
     assert.match(p.baseURL, /^https:\/\/[^/]+/, `${id}: baseURL`);
-    assert.ok(!p.baseURL.endsWith('/'), `${id}: baseURL must not end in a slash (llm.js appends paths)`);
+    assert.ok(!p.baseURL.endsWith('/'), `${id}: baseURL must not end in a slash (the Rust side appends paths)`);
     assert.ok(typeof p.defaultModel === 'string' && p.defaultModel.trim(), `${id}: defaultModel`);
   }
 });

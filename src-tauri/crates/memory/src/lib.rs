@@ -1,180 +1,155 @@
 //! Local recall: a full-text index over the user's conversations and a small
-//! library of documents, searched on every send so the model can be handed the
-//! passages that bear on the question, whichever provider answers it.
+//! library of documents, searched before a message is sent so the model can be
+//! handed the passages that bear on the question, whichever provider answers it.
 //!
-//! The index is derived data. The conversations (chats/Assistant/*.jsonl) and
-//! the files under documents/ are the truth; index/memory.db can be deleted at
-//! any time and is rebuilt from them. Nothing here talks to the network.
+//! The index is derived data. The conversations (`chats/Assistant/*.jsonl`) and
+//! the files under `documents/` are the truth; `index/memory.db` can be deleted at
+//! any time and is rebuilt from them. Nothing is stored only in the index, and
+//! nothing in this crate talks to the network.
 //!
 //! Retrieval is lexical: SQLite FTS5 ranked by BM25, from the SQLite compiled
-//! into the app, so there is no model to download. Words are matched without
-//! regard to case or accents, and English ones by their stem ("migrations"
-//! finds "migration"). Text in scripts written without spaces (Japanese,
-//! Chinese, Thai) is indexed character by character and searched by phrase
-//! (text.rs says how, and where that differs from the JavaScript app).
+//! into the app, so there is no model to download and no embedding. Words are
+//! matched without regard to case or accents, and English ones by their stem
+//! ("migrations" finds "migration"). Text in scripts written without spaces
+//! (Japanese, Chinese, Thai) is indexed character by character and searched by
+//! phrase (`text.rs` says how).
 //!
-//! This is the Rust twin of src/main/memory.js. What that module kept at
-//! module level (the database handle, the sync under way, the timer) is in one
-//! `Memory`, built for one data folder and shared as `Arc<Memory>`. Its calls
-//! block: they are made from blocking threads. Syncing runs on a thread the
-//! `Memory` owns, so that `schedule_sync` returns at once and `recall` can
-//! stop waiting for a long catch-up and search what there is.
+//! Everything goes through one [`Memory`], built for one data folder and shared
+//! as `Arc<Memory>`. Its calls block: the app makes them from blocking threads.
+//! Syncing runs on a thread the `Memory` owns, so that [`Memory::schedule_sync`]
+//! returns at once and [`Memory::recall`] can stop waiting for a long catch-up
+//! and search what there is.
+//!
+//! # Privacy and safety rules
+//!
+//! What a search returns is put into the prompt by the page and sent to the provider with the
+//! user's message. Text from one conversation reaches the provider while the user is in
+//! another, so:
+//!
+//! - **Recall is off until the user turns it on.** The setting is `memory.enabled`, with
+//!   `memory.conversations` and `memory.documents` for what to search; it is off in the
+//!   default settings (`openchat-store`). This crate does not read the settings. The switch
+//!   is checked in the page: `recallPassages` in `src/renderer/js/views/chat/prompt.js` asks
+//!   for nothing while recall is off. The command the page calls, `memory_search` in
+//!   `src-tauri/src/commands/recall.rs`, does not check it: it runs [`Memory::recall`] with the
+//!   options it is given. On the Rust side the setting is read in two places only, both about
+//!   when to index and neither about searching: at startup (`src-tauri/src/lib.rs`) and after
+//!   a data-folder import (`src-tauri/src/commands/storage.rs`), a sync is scheduled only when
+//!   recall is on.
+//! - **Nothing is used from a file that has changed since it was indexed** (other than a
+//!   conversation that has only grown). What the index holds of such a file may be text the
+//!   user has edited or deleted since. [`Memory::recall`] brings the index up to date before
+//!   it searches, and the search itself checks every file it is about to return something
+//!   from (`files::source_is_current`), so the rule holds when the sync did not finish in
+//!   time or failed.
+//! - **A deleted conversation or document leaves the index in the same step.** The app calls
+//!   [`Memory::forget_chat`] when it deletes a conversation; [`Memory::remove_document`] does
+//!   both itself. A file removed behind the app's back is dropped by the next sync, and by a
+//!   search that comes upon it first.
+//! - **Only this app's conversations are read**: `chats/Assistant/`, never another folder
+//!   under `chats/`.
+//!
+//! # Words used in this crate
+//!
+//! - **Conversation, chat.** The interface and these comments say "conversation". "Chat" is
+//!   the same thing where a name is fixed: the folder `chats/`, the kind `"chat"` in the index
+//!   and in what the page receives, and identifiers that follow them (`index_chat`,
+//!   `forget_chat`).
+//! - **Document, doc.** A text file of the library, under `documents/`. `"doc"` is its kind
+//!   in the index and in what the page receives.
+//! - **Source.** One indexed file, a conversation or a document: a row of the table `sources`.
+//!   Its **kind** says which of the two it is.
+//! - **Ref.** A source's file name within its folder. It is the column `sources.ref` and the
+//!   field `ref` of a hit as the page receives it; in Rust the field is called `file`.
+//! - **Chunk.** A piece of text of about 1200 characters at most (`chunking.rs`): the unit
+//!   that is indexed. A short message is one chunk, a long one several.
+//! - **Passage.** A chunk in the index, with what it takes to find it again: a row of the
+//!   table `chunks`. It is also what a search returns ([`Hit`]), and what the settings count
+//!   ([`Status::passages`]).
+//! - **`seq`.** Where a passage is from. In a conversation: the message's index among the
+//!   messages of its file, counted from 0 as the store counts them, which is how the page
+//!   finds the message. In a document: the number of the piece.
+//! - **`part`.** Which chunk of its message a passage is, from 0. Passages with the same
+//!   `seq` are the parts of one long message.
+//! - **`lead`.** A reply is indexed with the question it answers in front of it, so that a
+//!   search for the subject finds the answer. `lead` is where the reply's own text starts in
+//!   that stored text, in UTF-16 code units; 0 when there is no question in front.
+//! - **`tail`.** The last 64 bytes of what was indexed of a conversation file, in hex. With
+//!   the indexed size it tells a file that has only grown from one that was rewritten.
+//! - **Term.** A word of the question that is searched for (`text::query_terms`).
+//! - **Sync, rebuild.** A sync is one pass over the files that indexes what changed. A rebuild
+//!   deletes the index first.
+//!
+//! # The modules
+//!
+//! The public face:
+//! - this file: [`Memory`], every call the app makes, and [`Status`].
+//! - `options`: [`SearchOptions`], what a search is asked for, as the page sends it.
+//! - `hit`: [`Hit`], what a search returns, as the page receives it.
+//! - `documents`: the document library (list, add, remove) and its types.
+//!
+//! Keeping the index up to date:
+//! - `worker`: the thread that syncs; how a call asks it for a sync and waits for the answer.
+//! - `sync_pass`: one pass over the files.
+//! - `indexing`: bringing the passages of one conversation or one document up to date.
+//! - `files`: listing the files, and telling whether one has changed since it was indexed.
+//! - `chat_file`: reading a conversation file into messages.
+//! - `chunking`: cutting a text into chunks.
+//!
+//! Searching:
+//! - `search`: which passages bear on a question (the relevance gate around BM25).
+//! - `text`: words: how text is split for the index, and which words of a question count.
+//!
+//! Underneath:
+//! - `database`: the index file, its schema, and every SQL statement.
+//! - `state`: what `Memory` and its worker share, and the rules for the two locks.
+//! - `kind`: conversation or document.
+//! - `error`: a failure inside the index, and whether it means the file is damaged.
 
+mod chat_file;
+mod chunking;
 mod database;
+mod documents;
+mod error;
+mod files;
+mod hit;
 mod indexing;
+mod kind;
+mod options;
 mod search;
+mod state;
+mod sync_pass;
 mod text;
+mod worker;
 
-pub use search::{Context, Exclude, Hit, SearchOptions};
-pub use text::{CHUNK_CHARS, ChatMessage, ParsedChat, Role, chunk_text, index_text, parse_chat_lines, query_terms, segment_text, tokens};
+pub use documents::{AddedDocument, DocumentInfo, document_extensions};
+pub use hit::{Context, Hit};
+pub use options::{Exclude, SearchOptions};
 
-use database::{Fail, Outcome, db_path, open_database, remove_database_files};
-use indexing::{Stat, index_chat, index_document, is_chat_file, list_files};
-use openchat_core::data_folder::{listed_child, safe_child};
-use openchat_core::document_types::is_document_file;
-use openchat_core::filenames::sanitize_filename;
-use openchat_core::text::fold_text;
-use openchat_core::{DataFolder, Result, t};
-use rusqlite::Connection;
+use database::{count_passages, count_sources};
+use kind::Kind;
+use openchat_core::{DataFolder, Result};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
-use std::io::Write;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use state::Inner;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
-const MAX_DOCUMENT_BYTES: u64 = 5 * 1024 * 1024;
-
-/// How long `schedule_sync` waits when its caller has no reason for another delay.
-pub const SYNC_DELAY: Duration = Duration::from_millis(1500);
-
-/// How long a send waits for the index to catch up, at most. Only a first run over a long history needs more.
-pub const CATCH_UP: Duration = Duration::from_millis(1500);
-
-/// File-dialog filter for the document picker.
-pub fn document_extensions() -> Vec<String> {
-    openchat_core::document_types::document_extensions().iter().map(|extension| (*extension).to_owned()).collect()
-}
+/// How long a send waits for the index to catch up, at most. Only a first run over a long
+/// history needs more.
+const CATCH_UP: Duration = Duration::from_millis(1500);
 
 /// What the index holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Status {
+    /// How many conversations are indexed.
     pub conversations: i64,
+    /// How many documents are indexed.
     pub documents: i64,
+    /// How many passages the two hold together.
     pub passages: i64,
     /// A sync is under way.
     pub indexing: bool,
-}
-
-/// A document of the library.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct DocumentInfo {
-    pub file: String,
-    pub size: i64,
-    /// Milliseconds since 1970.
-    pub mtime: f64,
-    /// How many passages of it are indexed.
-    pub passages: i64,
-}
-
-/// What `add_document` made: the name the document has in the library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AddedDocument {
-    pub file: String,
-}
-
-/// A lock that a panic elsewhere does not take away: what it guards is
-/// either whole or replaced at the next use.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn closed() -> Fail {
-    Fail { message: "Memory was closed".to_owned(), corrupt: false }
-}
-
-/// The thread that syncs, and the flag that tells it to end.
-struct Worker {
-    handle: JoinHandle<()>,
-    stop: Arc<AtomicBool>,
-}
-
-/// What has been asked of the worker, and what it has answered.
-#[derive(Default)]
-struct Jobs {
-    /// Calls for a sync so far, and how many of them a finished run has answered.
-    requested: u64,
-    served: u64,
-    /// The same for rebuilds.
-    rebuilds: u64,
-    rebuilds_served: u64,
-    /// A sync is under way.
-    running: bool,
-    /// When the scheduled sync is to start.
-    due: Option<Instant>,
-    /// The timer asked for the run: nobody waits for it, so its failure is logged.
-    timed: bool,
-    /// How the last few runs went, oldest first.
-    answers: VecDeque<Answer>,
-    worker: Option<Worker>,
-}
-
-/// How a run went, and which calls it answers: those up to these numbers.
-struct Answer {
-    served: u64,
-    rebuilds_served: u64,
-    outcome: Outcome<usize>,
-}
-
-impl Jobs {
-    /// Everything asked for so far, a rebuild included, is answered with `outcome`.
-    fn answer_all(&mut self, outcome: Outcome<usize>) {
-        self.served = self.requested;
-        self.rebuilds_served = self.rebuilds;
-        self.answer(outcome);
-    }
-
-    /// Note how the run went that brought `served` and `rebuilds_served` to where they are.
-    fn answer(&mut self, outcome: Outcome<usize>) {
-        // A caller reads its answer as soon as it wakes: a few are plenty to keep
-        if self.answers.len() >= 16 {
-            self.answers.pop_front();
-        }
-        self.answers.push_back(Answer { served: self.served, rebuilds_served: self.rebuilds_served, outcome });
-    }
-
-    /// The outcome of the run that answered `ticket`, once there is one.
-    fn answer_to(&self, ticket: Ticket) -> Option<Outcome<usize>> {
-        let (answered, by) = match ticket {
-            Ticket::Sync(number) => (self.served >= number, self.answers.iter().find(|answer| answer.served >= number)),
-            Ticket::Rebuild(number) => {
-                (self.rebuilds_served >= number, self.answers.iter().find(|answer| answer.rebuilds_served >= number))
-            }
-        };
-        answered.then(|| by.map_or(Ok(0), |answer| answer.outcome.clone()))
-    }
-}
-
-struct Inner {
-    data: DataFolder,
-    /// The index file, open from its first use until `close`.
-    db: Mutex<Option<Connection>>,
-    /// Callers waiting for `db` while a sync has it.
-    waiting: AtomicUsize,
-    jobs: Mutex<Jobs>,
-    /// Signalled whenever `jobs` changes.
-    changed: Condvar,
-}
-
-/// A request made of the worker, to wait for.
-#[derive(Clone, Copy)]
-enum Ticket {
-    Sync(u64),
-    Rebuild(u64),
 }
 
 /// Recall over one data folder. `Send + Sync`: share it as `Arc<Memory>`.
@@ -185,52 +160,19 @@ pub struct Memory {
 impl Memory {
     /// Recall over `data`. Nothing is opened, read or started until it is used.
     pub fn new(data: DataFolder) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                data,
-                db: Mutex::new(None),
-                waiting: AtomicUsize::new(0),
-                jobs: Mutex::default(),
-                changed: Condvar::new(),
-            }),
-        }
-    }
-
-    /// The data folder this index is of.
-    pub fn data(&self) -> &DataFolder {
-        &self.inner.data
+        Self { inner: Arc::new(Inner::new(data)) }
     }
 
     /// Release the index file and end the syncing thread (quit, tests). A
     /// sync under way stops after the file it is on, and whoever waits for it
     /// is told it did not finish. Both come back on the next use.
     pub fn close(&self) {
-        let worker = {
-            let mut jobs = lock(&self.inner.jobs);
-            let worker = jobs.worker.take();
-            if let Some(worker) = &worker {
-                worker.stop.store(true, Ordering::SeqCst);
-            }
-            // Whoever waits for a run is answered here: the worker, once told to stop, answers nobody
-            if jobs.running || jobs.requested > jobs.served || jobs.rebuilds > jobs.rebuilds_served {
-                jobs.answer_all(Err(closed()));
-            }
-            jobs.running = false;
-            jobs.due = None;
-            jobs.timed = false;
-            self.inner.changed.notify_all();
-            worker
-        };
-        if let Some(worker) = worker {
-            let _ = worker.handle.join();
-        }
-        *lock(&self.inner.db) = None;
+        self.stop_worker();
+        self.inner.close_database();
     }
 
-    /// Drop a deleted conversation from the index at once: it must not be recalled again.
-    pub fn forget_chat(&self, file: &str) -> Result<()> {
-        Ok(self.inner.forget("chat", file)?)
-    }
+    // -----------------------------------------------------------------------
+    // Keeping the index up to date
 
     /// Bring the index in line with the files on disk, and say how many files
     /// were indexed. Cheap when nothing changed (one stat per file). Calls
@@ -243,36 +185,36 @@ impl Memory {
     /// Sync in `delay` from now, off the path of whatever asked (the start of
     /// the app, an import). Returns at once; a call replaces the one before it.
     pub fn schedule_sync(&self, delay: Duration) {
-        let mut jobs = lock(&self.inner.jobs);
-        jobs.due = Some(Instant::now() + delay);
-        self.ensure_worker(&mut jobs);
-        self.inner.changed.notify_all();
+        self.schedule(delay);
     }
 
-    /// Throw the index away and build it again from the files.
+    /// Throw the index away and build it again from the files. Returns what it holds then.
     pub fn rebuild_index(&self) -> Result<Status> {
         let ticket = self.ask(true);
         self.wait(ticket, None).unwrap_or(Ok(0))?;
         self.status()
     }
 
-    /// How much the index holds, and whether a sync is under way (or has been asked for and is about to be).
+    /// Drop a deleted conversation from the index at once: it must not be recalled again.
+    /// `file` is its name in `chats/Assistant/`; one that is not indexed is not an error.
+    pub fn forget_chat(&self, file: &str) -> Result<()> {
+        Ok(self.inner.forget(Kind::Chat, file)?)
+    }
+
+    /// How much the index holds, and whether a sync is under way (or has been asked for and is
+    /// about to be). Makes no index when there is none: the counts are zero then.
     pub fn status(&self) -> Result<Status> {
-        let indexing = {
-            let jobs = lock(&self.inner.jobs);
-            jobs.running || jobs.requested > jobs.served || jobs.rebuilds > jobs.rebuilds_served
-        };
+        let indexing = self.inner.is_indexing();
         let mut db = self.inner.lock_db();
         // Looking at the numbers must not create an index nobody asked for
-        if db.is_none() && !db_path(&self.inner.data).exists() {
+        if !self.inner.has_index(&db) {
             return Ok(Status { conversations: 0, documents: 0, passages: 0, indexing });
         }
         let conn = self.inner.database(&mut db)?;
-        let count = |sql: &str| -> Outcome<i64> { Ok(conn.query_row(sql, [], |row| row.get(0))?) };
         Ok(Status {
-            conversations: count("SELECT COUNT(*) n FROM sources WHERE kind = 'chat'")?,
-            documents: count("SELECT COUNT(*) n FROM sources WHERE kind = 'doc'")?,
-            passages: count("SELECT COUNT(*) n FROM chunks")?,
+            conversations: count_sources(conn, Kind::Chat)?,
+            documents: count_sources(conn, Kind::Doc)?,
+            passages: count_passages(conn)?,
             indexing,
         })
     }
@@ -280,88 +222,29 @@ impl Memory {
     // -----------------------------------------------------------------------
     // Documents
 
-    /// The documents of the library, by name.
+    /// The documents of the library, by name: every document file in `documents/`, indexed
+    /// yet or not. Makes no index when there is none.
     pub fn list_documents(&self) -> Result<Vec<DocumentInfo>> {
-        let mut indexed: HashMap<String, i64> = HashMap::new();
-        {
-            let mut db = self.inner.lock_db();
-            if db.is_some() || db_path(&self.inner.data).exists() {
-                let conn = self.inner.database(&mut db)?;
-                let rows = (|| -> Outcome<Vec<(String, i64)>> {
-                    let found = conn
-                        .prepare("SELECT s.ref, COUNT(c.id) n FROM sources s LEFT JOIN chunks c ON c.source_id = s.id WHERE s.kind = 'doc' GROUP BY s.id")?
-                        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                        .collect::<rusqlite::Result<_>>()?;
-                    Ok(found)
-                })()?;
-                indexed.extend(rows);
-            }
-        }
-        let mut documents: Vec<DocumentInfo> = list_files(&self.inner.data.documents_dir(), is_document_file)
-            .into_iter()
-            .map(|listed| DocumentInfo {
-                passages: indexed.get(&listed.file).copied().unwrap_or(0),
-                file: listed.file,
-                size: listed.stat.size,
-                mtime: listed.stat.mtime,
-            })
-            .collect();
-        // Without regard to case or accents, as the JavaScript's localeCompare
-        // sorts them; there is no collation table here to do the rest of what
-        // that one does (punctuation before digits, scripts in their own order)
-        documents.sort_by(|a, b| fold_text(&a.file).cmp(&fold_text(&b.file)).then_with(|| a.file.cmp(&b.file)));
-        Ok(documents)
+        self.inner.list_documents()
     }
 
     /// Copy a text file into the document library and index it. The copy is the
     /// library's own: later changes to the original are not followed.
+    ///
+    /// `source` is the file to copy, anywhere on disk. The copy keeps its name, made safe
+    /// for a file name, without a leading dot (a file that starts with one would not be
+    /// listed), and numbered when the library has a document of that name: "notes (2).md".
+    /// Fails, with a message for the user, when the file is not of a text format the library
+    /// takes, is larger than 5 MB, or holds a NUL byte in its first 8192 bytes.
     pub fn add_document(&self, source: &Path) -> Result<AddedDocument> {
-        let data = &self.inner.data;
-        // Leading dots are skipped by list_files() (so .DS_Store / AppleDouble stay
-        // hidden), so normalize dotfile documents like .eslintrc.json before storing.
-        let base = source.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let sanitized = sanitize_filename(&base);
-        let name = if sanitized.starts_with('.') { format!("_{}", sanitized.trim_start_matches('.')) } else { sanitized };
-        let unsupported = || openchat_core::Error::new(t!("errors.documentUnsupported", name = name));
-        if !is_document_file(&name) {
-            return Err(unsupported());
-        }
-        let meta = fs::metadata(source)?;
-        if !meta.is_file() {
-            return Err(unsupported());
-        }
-        if meta.len() > MAX_DOCUMENT_BYTES {
-            return Err(t!("errors.documentTooLarge", name = name, mb = MAX_DOCUMENT_BYTES / 1024 / 1024).into());
-        }
-        let buffer = fs::read(source)?;
-        // A NUL byte means this is not text, whatever the extension says
-        if buffer[..buffer.len().min(8192)].contains(&0) {
-            return Err(unsupported());
-        }
-        let documents = data.documents_dir();
-        fs::create_dir_all(&documents)?;
-        // The file and its entry in the index are made in one step: a sync
-        // that comes in between would take the file for one it does not know
-        // and index it a second time
-        let mut db = self.inner.lock_db();
-        let file = free_document_name(&documents, &name);
-        let dest = safe_child(&documents, &file)?;
-        fs::OpenOptions::new().write(true).create_new(true).open(&dest)?.write_all(&buffer)?;
-        let stat = Stat::of(&dest)?;
-        let conn = self.inner.database(&mut db)?;
-        index_document(conn, data, &file, stat)?;
-        Ok(AddedDocument { file })
+        self.inner.add_document(source)
     }
 
-    /// Take a document out of the library (to the trash) and out of the index.
+    /// Take a document out of the library (to the trash) and out of the index. `file` is its
+    /// name in `documents/`; fails when the name leads out of that folder. Always `true`
+    /// otherwise, also when there was no such document.
     pub fn remove_document(&self, file: &str) -> Result<bool> {
-        let full = listed_child(&self.inner.data.documents_dir(), file)?;
-        if full.exists() {
-            self.inner.data.remove_file(&full)?;
-        }
-        let name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        self.inner.forget("doc", &name)?;
-        Ok(true)
+        self.inner.remove_document(file)
     }
 
     // -----------------------------------------------------------------------
@@ -369,13 +252,18 @@ impl Memory {
 
     /// `search` on an index that has caught up with the files: a reply that has just
     /// landed is found, and a message that was just deleted is not. When catching up
-    /// takes longer than `CATCH_UP` it goes on in the background and the search runs
+    /// takes longer than 1.5 seconds it goes on in the background and the search runs
     /// on what there is; `search` itself leaves out whatever has changed since.
+    ///
+    /// This is the call behind the page's search. It does not ask whether the user has turned
+    /// recall on: the page does, before it calls (see the crate's documentation).
     pub fn recall(&self, options: &SearchOptions) -> Result<Vec<Hit>> {
         self.recall_within(options, CATCH_UP)
     }
 
-    /// `recall`, waiting for the index to catch up for `wait` at most.
+    /// `recall`, waiting for the index to catch up for `wait` at most. A sync that fails is
+    /// written to the log and the search runs all the same; an index found damaged by the
+    /// search is rebuilt, once, and searched again. Public so that the wait can be tested.
     pub fn recall_within(&self, options: &SearchOptions, wait: Duration) -> Result<Vec<Hit>> {
         let ticket = self.ask(false);
         if let Some(Err(err)) = self.wait(ticket, Some(wait)) {
@@ -401,279 +289,17 @@ impl Memory {
     /// Nothing is returned from a file that has changed since it was indexed
     /// (other than a conversation that has only grown): what the index holds
     /// of it may be text the user has since edited or deleted.
+    ///
+    /// The index is searched as it is, without a sync first, and none is made when there is
+    /// none. The app calls `recall`; this half of it is public so that it can be tested alone.
     pub fn search(&self, options: &SearchOptions) -> Result<Vec<Hit>> {
         Ok(self.inner.search(options)?)
-    }
-
-    // -----------------------------------------------------------------------
-    // The worker
-
-    /// Ask the worker for a sync (or a rebuild), starting it if need be.
-    fn ask(&self, rebuild: bool) -> Ticket {
-        let mut jobs = lock(&self.inner.jobs);
-        let ticket = if rebuild {
-            // A rebuild syncs everything anyway
-            jobs.due = None;
-            jobs.rebuilds += 1;
-            Ticket::Rebuild(jobs.rebuilds)
-        } else {
-            jobs.requested += 1;
-            Ticket::Sync(jobs.requested)
-        };
-        self.ensure_worker(&mut jobs);
-        self.inner.changed.notify_all();
-        ticket
-    }
-
-    /// Wait until the worker has answered `ticket`, for `limit` at most. None
-    /// when it has not by then: the run goes on in the background.
-    fn wait(&self, ticket: Ticket, limit: Option<Duration>) -> Option<Outcome<usize>> {
-        let deadline = limit.map(|limit| Instant::now() + limit);
-        let mut jobs = lock(&self.inner.jobs);
-        loop {
-            if let Some(outcome) = jobs.answer_to(ticket) {
-                return Some(outcome);
-            }
-            jobs = match deadline {
-                None => self.inner.changed.wait(jobs).unwrap_or_else(PoisonError::into_inner),
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return None;
-                    }
-                    self.inner.changed.wait_timeout(jobs, left).unwrap_or_else(PoisonError::into_inner).0
-                }
-            };
-        }
-    }
-
-    fn ensure_worker(&self, jobs: &mut Jobs) {
-        if jobs.worker.as_ref().is_some_and(|worker| !worker.handle.is_finished()) {
-            return;
-        }
-        let stop = Arc::new(AtomicBool::new(false));
-        let (inner, flag) = (self.inner.clone(), stop.clone());
-        match thread::Builder::new().name("openchat-memory".to_owned()).spawn(move || work(&inner, &flag)) {
-            Ok(handle) => jobs.worker = Some(Worker { handle, stop }),
-            Err(err) => {
-                // Nobody will run what was asked for: say so instead of letting the callers wait
-                jobs.answer_all(Err(Fail::new(err.to_string())));
-                jobs.due = None;
-            }
-        }
     }
 }
 
 impl Drop for Memory {
     fn drop(&mut self) {
         self.close();
-    }
-}
-
-/// A name not yet taken in the documents folder: "notes.md", "notes (2).md", …
-fn free_document_name(documents: &Path, name: &str) -> String {
-    let (stem, ext) = name.rfind('.').map_or((name, ""), |dot| name.split_at(dot));
-    let mut candidate = name.to_owned();
-    let mut n = 2;
-    while documents.join(&candidate).exists() {
-        candidate = format!("{stem} ({n}){ext}");
-        n += 1;
-    }
-    candidate
-}
-
-impl Inner {
-    /// The index, for a caller that is not the worker: the worker, between
-    /// two files, lets such a caller go first (see `give_way`).
-    fn lock_db(&self) -> MutexGuard<'_, Option<Connection>> {
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        let db = lock(&self.db);
-        self.waiting.fetch_sub(1, Ordering::SeqCst);
-        db
-    }
-
-    /// The open index in `slot`, opened (and made, or made again) if it is not.
-    fn database<'a>(&self, slot: &'a mut Option<Connection>) -> Outcome<&'a Connection> {
-        if slot.is_none() {
-            *slot = Some(open_database(&self.data)?);
-        }
-        slot.as_ref().ok_or_else(closed)
-    }
-
-    fn forget(&self, kind: &str, name: &str) -> Outcome<()> {
-        let mut db = self.lock_db();
-        if db.is_none() && !db_path(&self.data).exists() {
-            return Ok(());
-        }
-        database::forget(self.database(&mut db)?, kind, name)
-    }
-
-    fn search(&self, options: &SearchOptions) -> Outcome<Vec<Hit>> {
-        let (kinds, terms) = search::scope(options);
-        if kinds.is_empty() || terms.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut db = self.lock_db();
-        if db.is_none() && !db_path(&self.data).exists() {
-            return Ok(Vec::new());
-        }
-        search::search(self.database(&mut db)?, &self.data, options, &kinds, &terms)
-    }
-
-    /// Close the index and delete its files.
-    fn wipe(&self) -> Outcome<()> {
-        let mut db = lock(&self.db);
-        *db = None;
-        remove_database_files(&self.data)
-    }
-
-    /// Let callers that wait for the index have it before the next file is
-    /// indexed: a first run over a long history must not stall a send. (A
-    /// mutex alone would not do it: the thread that lets go of one and asks
-    /// for it again usually gets it back.)
-    fn give_way(&self, stop: &AtomicBool) {
-        while self.waiting.load(Ordering::SeqCst) > 0 && !stop.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_micros(200));
-        }
-    }
-
-    /// One pass over the files: how many were indexed.
-    fn run_sync(&self, stop: &AtomicBool) -> Outcome<usize> {
-        let (chats, documents) = {
-            let mut db = lock(&self.db);
-            if stop.load(Ordering::SeqCst) {
-                return Err(closed());
-            }
-            let conn = self.database(&mut db)?;
-            let chats = list_files(&self.data.assistant_chats_dir(), is_chat_file);
-            let documents = list_files(&self.data.documents_dir(), is_document_file);
-            // Files that are gone take their passages with them
-            for (kind, present) in [("chat", &chats), ("doc", &documents)] {
-                let names: HashSet<&str> = present.iter().map(|listed| listed.file.as_str()).collect();
-                let known: Vec<String> = conn
-                    .prepare("SELECT ref FROM sources WHERE kind = ?1")?
-                    .query_map([kind], |row| row.get(0))?
-                    .collect::<rusqlite::Result<_>>()?;
-                for name in known.iter().filter(|name| !names.contains(name.as_str())) {
-                    database::forget(conn, kind, name)?;
-                }
-            }
-            (chats, documents)
-        };
-        let mut changed = 0;
-        let files = chats.iter().map(|listed| (true, listed)).chain(documents.iter().map(|listed| (false, listed)));
-        for (is_chat, listed) in files {
-            // One file at a time, the index free in between: a first run over
-            // a long history must not hold up a search or a status request
-            self.give_way(stop);
-            let mut db = lock(&self.db);
-            if stop.load(Ordering::SeqCst) {
-                return Err(closed());
-            }
-            let indexed = self.database(&mut db).and_then(|conn| {
-                if is_chat {
-                    index_chat(conn, &self.data, &listed.file, listed.stat)
-                } else {
-                    index_document(conn, &self.data, &listed.file, listed.stat)
-                }
-            });
-            match indexed {
-                Ok(true) => changed += 1,
-                Ok(false) => {}
-                Err(err) => eprintln!("[memory] could not index {}: {err}", listed.file),
-            }
-        }
-        Ok(changed)
-    }
-
-    /// A sync, after throwing the index away when `wipe` says so.
-    fn run(&self, wipe: bool, stop: &AtomicBool) -> Outcome<usize> {
-        if wipe {
-            self.wipe()?;
-        }
-        match self.run_sync(stop) {
-            Err(fail) if fail.corrupt => {
-                // Runtime corruption (e.g. damaged FTS5/leaf page): drop and rebuild once
-                self.wipe()?;
-                self.run_sync(stop)
-            }
-            other => other,
-        }
-    }
-}
-
-/// The syncing thread: waits for a call (or for the scheduled time), runs,
-/// answers, and waits again, until `stop`.
-fn work(inner: &Inner, stop: &AtomicBool) {
-    let mut jobs = lock(&inner.jobs);
-    loop {
-        loop {
-            if stop.load(Ordering::SeqCst) {
-                return;
-            }
-            if jobs.due.is_some_and(|due| Instant::now() >= due) {
-                // The scheduled time has come: one more call for a sync, from nobody who waits
-                jobs.due = None;
-                jobs.requested += 1;
-                jobs.timed = true;
-            }
-            if jobs.requested > jobs.served || jobs.rebuilds > jobs.rebuilds_served {
-                break;
-            }
-            jobs = match jobs.due {
-                Some(due) => {
-                    inner
-                        .changed
-                        .wait_timeout(jobs, due.saturating_duration_since(Instant::now()))
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .0
-                }
-                None => inner.changed.wait(jobs).unwrap_or_else(PoisonError::into_inner),
-            };
-        }
-
-        jobs.running = true;
-        let rebuilds = jobs.rebuilds;
-        let mut wipe = rebuilds > jobs.rebuilds_served;
-        let rebuilding = wipe;
-        let mut total: Outcome<usize> = Ok(0);
-        let mut upto;
-        loop {
-            upto = jobs.requested;
-            drop(jobs);
-            let run = catch_unwind(AssertUnwindSafe(|| inner.run(wipe, stop))).unwrap_or_else(|_| {
-                // Whatever it was in the middle of, the index is opened afresh
-                // the next time, and whoever waits is told instead of left waiting
-                *lock(&inner.db) = None;
-                Err(Fail::new("indexing stopped unexpectedly"))
-            });
-            wipe = false;
-            jobs = lock(&inner.jobs);
-            if stop.load(Ordering::SeqCst) {
-                // close() has answered whoever was waiting
-                return;
-            }
-            total = total.and_then(|sum| run.map(|changed| sum + changed));
-            // Calls made while a run was under way are folded into one
-            // follow-up run. A rebuild is not: it starts over, below.
-            if total.is_err() || jobs.requested == upto || jobs.rebuilds > rebuilds {
-                break;
-            }
-        }
-        jobs.running = false;
-        // A failure is everyone's who was waiting. Otherwise the calls that
-        // came in before a rebuild was asked for are left to the rebuild.
-        jobs.served = if total.is_ok() && jobs.rebuilds > rebuilds { upto } else { jobs.requested };
-        if rebuilding {
-            jobs.rebuilds_served = rebuilds;
-        }
-        if std::mem::take(&mut jobs.timed)
-            && let Err(err) = &total
-        {
-            eprintln!("[memory] sync failed: {err}");
-        }
-        jobs.answer(total);
-        inner.changed.notify_all();
     }
 }
 

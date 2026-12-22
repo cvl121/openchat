@@ -2884,7 +2884,6 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
- "tokio-util",
  "trash",
  "uuid",
  "windows 0.61.3",

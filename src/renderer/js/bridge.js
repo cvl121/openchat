@@ -1,7 +1,8 @@
 // The page's whole reach into the Rust side: `window.tavern`. Each function
-// here is one command of src-tauri/src/ipc/ (which is where what the page
+// here is one command of src-tauri/src/commands/ (which is where what the page
 // may and may not ask for is decided: this file only gives the commands
-// their names and argument order).
+// their names and argument order). `tests/commands.test.js` checks that every
+// command and event name here matches the Rust side.
 //
 // Loaded by index.html before app.js, so that every other module finds
 // window.tavern in place.
@@ -63,7 +64,7 @@ function inOrder(command, args) {
   return result;
 }
 
-const PUSH_CHANNELS = [
+const EVENTS = [
   'llm:chunk',
   'llm:reasoning',
   'llm:done',
@@ -81,7 +82,7 @@ const PUSH_CHANNELS = [
 
 /** Call `callback(payload)` for every event on `channel`. Returns the function that stops it. */
 function on(channel, callback) {
-  if (!PUSH_CHANNELS.includes(channel)) throw new Error(`Unknown channel: ${channel}`);
+  if (!EVENTS.includes(channel)) throw new Error(`Unknown channel: ${channel}`);
   let stop = null;
   let stopped = false;
   listen(channel, (event) => callback(event.payload)).then((unlisten) => {

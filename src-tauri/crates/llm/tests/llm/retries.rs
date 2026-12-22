@@ -1,7 +1,7 @@
-//! What is sent again and what is not. Every test here runs on a paused
-//! clock: a wait between two attempts takes no real time.
+//! What is sent again and what is not (the retry loop of `src/send.rs`). Every test here runs
+//! on a paused clock: a wait between two attempts takes no real time.
 
-use crate::support::{Heard, Server, config, delta, event_stream, pieces, user, with_params};
+use crate::support::{Heard, Server, config, delta, event_stream, user, with_params};
 use bytes::Bytes;
 use futures_util::stream;
 use openchat_core::http::{FetchError, Response};
@@ -106,19 +106,6 @@ async fn an_in_stream_error_carries_its_code_and_some_kinds_are_never_retried() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_stream_line_that_never_ends_is_cut_off_at_the_buffer_cap() {
-    let server = Server::answering(|_| {
-        // One real token first so the failure is not retried, then 5 MB with no newline
-        let body = format!("data: {}\n\ndata: {}", delta("x"), "y".repeat(5 * 1024 * 1024));
-        Response::chunks(200, pieces(&body, 64 * 1024))
-    });
-    let err = server.send(user("hi"), config(json!({}))).await.unwrap_err();
-    assert_eq!(err.kind, LlmErrorKind::Provider);
-    assert_eq!(err.message, "Stream line exceeded 4 MB without a newline");
-    assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_retryable_error_without_retry_after_waits_out_the_default_backoff() {
     let server = Server::answering(|seen| {
         if seen.number == 1 {
@@ -129,7 +116,7 @@ async fn a_retryable_error_without_retry_after_waits_out_the_default_backoff() {
     let started = Instant::now();
     assert_eq!(server.send(user("hi"), config(json!({}))).await.unwrap(), "ok");
     assert_eq!(server.requests(), 2);
-    // A missing header used to read as "retry after 0 seconds"
+    // A missing header is not a wait of 0 seconds
     assert!(started.elapsed() >= Duration::from_millis(900), "first retry waits about a second");
     assert_eq!(started.elapsed(), Duration::from_secs(1));
 }
@@ -154,45 +141,6 @@ async fn the_wait_is_what_the_provider_asked_for_up_to_half_a_minute() {
     assert_eq!(waits("Wed, 21 Oct 2026 07:28:00 GMT").await, Duration::from_secs(1));
     assert_eq!(waits("  ").await, Duration::from_secs(1));
     assert_eq!(waits("-5").await, Duration::from_secs(1));
-}
-
-#[tokio::test(start_paused = true)]
-async fn image_requests_accept_a_streamed_image_far_past_the_text_line_cap() {
-    let url = format!("data:image/png;base64,{}", "A".repeat(5 * 1024 * 1024));
-    let line =
-        format!("data: {}\n\ndata: [DONE]\n\n", json!({ "choices": [{ "delta": { "images": [{ "image_url": { "url": url } }] } }] }));
-    let server = Server::answering(move |_| Response::chunks(200, pieces(&line, 64 * 1024)));
-    let heard = Heard::default();
-    server.send_to(user("draw"), config(json!({ "requestImages": true })), &heard.callbacks()).await.unwrap();
-    assert_eq!(heard.images().len(), 1);
-    assert_eq!(heard.images()[0].len(), url.len());
-    // The same line on a text request trips the cap: once, though nothing was delivered yet
-    server.forget();
-    let err = server.send(user("draw"), config(json!({}))).await.unwrap_err();
-    assert_eq!(err.kind, LlmErrorKind::Provider);
-    assert!(err.message.contains("without a newline"), "{}", err.message);
-    assert_eq!(server.requests(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn error_bodies_are_bounded_and_non_string_provider_messages_stay_readable() {
-    let payload = Arc::new(Mutex::new(String::new()));
-    let sent = payload.clone();
-    let server = Server::answering(move |_| Response::text(400, sent.lock().unwrap().clone()));
-    let fail = async |with: String| {
-        *payload.lock().unwrap() = with;
-        server.send(user("hi"), config(json!({}))).await.unwrap_err()
-    };
-    assert_eq!(fail(json!({ "error": { "message": "m".repeat(50_000) } }).to_string()).await.body.len(), 2000);
-    assert_eq!(fail(json!({ "error": "plain string error" }).to_string()).await.body, "plain string error");
-    assert!(fail(json!({ "error": { "message": { "code": 7, "detail": "structured" } } }).to_string()).await.body.contains("structured"));
-    assert_eq!(fail(json!({ "unrelated": "x".repeat(5000) }).to_string()).await.body.len(), 500);
-    // Gemini's one-element list, a body that is no JSON, and a cut that falls between characters, never inside one
-    assert_eq!(fail(json!([{ "error": { "message": "API key not valid" } }]).to_string()).await.body, "API key not valid");
-    assert_eq!(fail("<html>Bad Gateway</html>".to_owned()).await.body, "<html>Bad Gateway</html>");
-    assert_eq!(fail("語".repeat(800)).await.body, "語".repeat(500));
-    // A 400 is the provider's last word: one request each
-    assert_eq!(server.requests(), 7);
 }
 
 #[tokio::test(start_paused = true)]
@@ -223,8 +171,8 @@ async fn openrouter_reasoning_off_on_a_model_that_cannot_turn_it_off_falls_back_
 }
 
 #[tokio::test(start_paused = true)]
-async fn non_streaming_timeout_error_is_not_misclassified_as_malformed_json() {
-    // The body breaks off (in the JavaScript test: a TimeoutError out of response.json())
+async fn a_body_that_breaks_off_is_a_network_error_not_malformed_json() {
+    // The body of a reply in one piece breaks off
     let server = Server::answering(|_| Response::stream(200, stream::iter([Err(FetchError::Body("timed out".to_owned()))])));
     let params = json!({ "max_tokens": 10, "temperature": 1, "top_p": 1, "stream_response": false });
     let err =

@@ -1,8 +1,16 @@
-// The tables both sides of the app use (locales, providers, command-line
-// agents) live in src/shared/*.js, where the page imports them. This reads
-// them out with Node, once per change, into OUT_DIR:
-//   shared.json  the tables (shared.rs parses it at first use)
-//   names.rs     the few plain names, as constants
+//! Reads the tables that the page and the Rust side both use out of `src/shared/*.js`, where the
+//! page imports them, so that each has one home. This is why building the crate needs Node.
+//!
+//! `shared-tables.mjs` (beside this file) imports those modules and prints one JSON object; this
+//! script runs it and writes two files into `OUT_DIR`, again whenever the script or anything
+//! under `src/shared/` changes:
+//!
+//! - `shared.json`: the object as it was printed. `src/shared.rs` includes it and parses it at
+//!   first use (locales, providers, the NovelAI tables, command-line agents).
+//! - `names.rs`: one `pub const NAME: &str` per entry of the object's `names`, with the doc
+//!   comment the entry carries. `src/shared.rs` includes it as the module `shared::names`.
+//!
+//! To add a table or a name, start in `shared-tables.mjs`: its header lists the steps.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,9 +35,11 @@ fn main() {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     fs::write(out.join("shared.json"), &output.stdout).unwrap();
 
+    // Every public item of the crate is documented (`missing_docs`), generated ones included
     let mut names = String::new();
-    for (name, value) in json["names"].as_object().unwrap() {
-        names.push_str(&format!("pub const {name}: &str = {:?};\n", value.as_str().unwrap()));
+    for (name, entry) in json["names"].as_object().expect("`names` is an object") {
+        let text = |field: &str| entry[field].as_str().unwrap_or_else(|| panic!("shared-tables.mjs: names.{name}.{field} is not a string"));
+        names.push_str(&format!("#[doc = {:?}]\npub const {name}: &str = {:?};\n", text("doc"), text("value")));
     }
     fs::write(out.join("names.rs"), names).unwrap();
 }

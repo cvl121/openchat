@@ -1,13 +1,28 @@
 // The model switcher on the toolbar's model chip: recently used models, and
 // the current provider's list.
 
-import { PROVIDERS, apiConfig, chatProviderIds, fetchModels, rememberModelContext, rememberModelPricing, scheduleSettingsSave, state } from '../../../state.js';
-import { activateOnEnter, hooks } from '../session.js';
-import { clear, el, formatModelPricing, modal, toast } from '../../../util.js';
+import { scheduleSettingsSave, state } from '../../../state.js';
+import {
+  PROVIDERS,
+  apiConfig,
+  chatProviderIds,
+  fetchModels,
+  rememberModelContext,
+  rememberModelPricing,
+} from '../../../config.js';
+import { hooks } from '../session.js';
+import { activateOnEnter, clear, el } from '../../../util.js';
+import { modelDetails } from '../../../format.js';
+import { modal } from '../../../dialogs.js';
+import { toast } from '../../../toast.js';
 import { persistChatMetadata } from '../store.js';
 import { t } from '../../../../../shared/i18n.js';
 
-/** Quick model switcher on the toolbar model chip. */
+/**
+ * Open the model switcher: pick a recently used model (of any provider) or
+ * one from the current provider's list. The pick becomes the app's model and
+ * the model of the conversation on screen (`metadata.model`).
+ */
 export function openModelSwitcher() {
   const s = state.settings;
   const active = apiConfig(state.currentChat?.metadata?.model);
@@ -63,12 +78,7 @@ export function openModelSwitcher() {
     if (available.length) {
       results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.providerModels', { label: PROVIDERS[active.provider].label })));
       for (const m of matches.slice(0, 30)) {
-        const parts = [];
-        if (m.name && m.name !== m.id) parts.push(m.name);
-        if (m.context) parts.push(t('chat.ctxTokens', { count: m.context.toLocaleString() }));
-        const price = formatModelPricing(m.pricing);
-        if (price) parts.push(price);
-        results.append(row(active.provider, m.id, parts.join(' · ') || undefined));
+        results.append(row(active.provider, m.id, modelDetails(m) || undefined));
       }
       if (!matches.length) results.append(el('p', { class: 'hint' }, t('chat.noMatchingModels')));
     } else if (loadError) {
@@ -98,7 +108,10 @@ export function openModelSwitcher() {
   filter.focus();
 }
 
-/** Remember the chat model of each send for the quick switcher. */
+/**
+ * Put the model a message is being sent to at the top of the switcher's recent list (the newest
+ * eight are kept).
+ */
 export function recordRecentModel(config) {
   const s = state.settings;
   const entry = { provider: config.provider, model: config.model };

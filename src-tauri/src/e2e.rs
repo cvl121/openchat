@@ -75,7 +75,7 @@ fn serve(app: AppHandle, stream: TcpStream) {
             Some("eval") => evaluate(&app, id, request["expression"].as_str().unwrap_or("null")),
             Some("mint") => {
                 let path = request["path"].as_str().unwrap_or_default();
-                app.state::<AppState>().mint(std::path::Path::new(path));
+                app.state::<AppState>().picked.mint(std::path::Path::new(path));
                 json!({ "id": id, "ok": true, "value": path })
             }
             Some("quit") => {
@@ -90,6 +90,7 @@ fn serve(app: AppHandle, stream: TcpStream) {
     }
 }
 
+/// Bind the loopback control port, announce it on stderr, and spawn the accept loop.
 pub fn start(app: &AppHandle) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port for the tests");
     let port = listener.local_addr().expect("the port").port();

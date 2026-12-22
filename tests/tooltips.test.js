@@ -1,5 +1,6 @@
-// Where a control's hover text goes (src/renderer/js/tooltips.js). The showing
-// and hiding is driven by the pointer and is covered end to end.
+// src/renderer/js/tooltips.js: where a control's hover text is placed. The
+// showing and hiding is driven by the pointer and needs a window: it is
+// covered by the end-to-end tests (tests/e2e/).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';

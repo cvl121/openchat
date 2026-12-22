@@ -1,45 +1,76 @@
-//! Sending a conversation and reading the reply: one attempt, and the
-//! retries around it.
+//! Sending a conversation and reading the reply: one attempt, and the retries around it.
+//!
+//! [`Llm::send_message`] builds the request once (`request/`) and sends it up to three times.
+//! One attempt (`attempt_send`) makes the request and reads whichever of three kinds of
+//! response the provider gives:
+//!
+//! - an archive of pictures (`read_archive`; NovelAI),
+//! - a complete reply as one JSON document (`read_complete`),
+//! - a stream of events (`read_stream`; `sse.rs` cuts it into payloads).
+//!
+//! What a payload holds is read by `extract.rs`, and reaches the caller through its
+//! `ReplyCallbacks` as it arrives. Two things watch every attempt from outside: the caller's
+//! stop and a time limit (`watch.rs`).
+//!
+//! # When a request is sent again
+//!
+//! - Never after anything reached the callbacks: the user has seen a part of the reply, and a
+//!   second attempt would repeat it (and bill it again).
+//! - Never after the caller's stop.
+//! - Otherwise for a failure that may pass ([`LlmError::is_retryable`]): a rate limit, a server
+//!   error, a network failure, a stalled stream. Twice at most, after the wait the provider
+//!   asked for or 1 s and then 2 s.
+//! - Once more, and without counting as a retry, when the provider refuses a request only
+//!   because reasoning was set to off on a model that cannot turn it off: the same request goes
+//!   out without that setting.
 
 use crate::Llm;
+use crate::config::Config;
 use crate::error::{LlmError, LlmErrorKind};
-use crate::extract::{self, Wire};
-use crate::js::{decode_body, display, number_from_str, parse_json, present, str_of, trim, truthy};
-use crate::request::{BuiltRequest, Config, build_request};
-use crate::rules::regex;
+use crate::extract;
+use crate::js_compat::{display, number_from_str, str_of};
+use crate::regex;
+use crate::request::{BuiltRequest, build_request};
 use crate::sse::{MAX_SSE_IMAGE_LINE_CHARS, MAX_SSE_LINE_CHARS, SseOptions, sse_events};
+use crate::watch::Watch;
+use crate::wire::Wire;
 use futures_util::StreamExt;
 use openchat_core::http::{Request, Response};
+use openchat_core::js_compat::{js_trim, parse_json, present, truthy};
 use openchat_core::text::truncate_chars;
 use openchat_core::zip::zip_image_data_urls;
 use openchat_core::{CancellationToken, ReplyCallbacks, t};
 use regex::Regex;
 use serde_json::{Map, Value};
-use std::future::Future;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::LazyLock;
 use std::time::Duration;
-use tokio::time::Instant;
 
+/// How often a request that failed is sent again.
 const MAX_SEND_RETRIES: u32 = 2;
-// Streaming: abort when no bytes arrive for this long (a stalled socket).
-const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
-// Non-streaming: the whole reply arrives at once, so a long generation looks
-// exactly like a stall: bound the request end-to-end far more generously.
-const COMPLETE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The longest wait between two attempts, however long the provider asked for.
+const LONGEST_RETRY_WAIT: Duration = Duration::from_secs(30);
 
 // Error bodies end up in a toast: bound them, whatever the provider sent.
-// In characters, never cutting one in two (the JavaScript cut at UTF-16 units).
+// In characters, never cutting one in two.
 const MAX_ERROR_MESSAGE_CHARS: usize = 2000;
 const MAX_RAW_ERROR_CHARS: usize = 500;
 
 // NovelAI answers with a zip of PNGs; a few images are a few tens of MB
 const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
 
+// What OpenRouter answers when reasoning was set to off for a model that always reasons
 static REASONING_IS_MANDATORY: LazyLock<Regex> =
     LazyLock::new(|| regex(r"(?i-u:reasoning)[^.]*(?i-u:mandatory|cannot be disabled|can't be disabled)"));
 
-/// What a failed response says went wrong, bounded: the provider's own
-/// message where its body has one, the start of the body otherwise.
+/// A response body as text: UTF-8, broken bytes replaced by U+FFFD, a leading byte order mark
+/// dropped. No body is refused over its encoding: what is in it is judged by what reads it.
+pub(crate) fn decode_body(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
+}
+
+/// What a failed response says went wrong, bounded: the provider's own message where its body
+/// has one, the start of the body otherwise. "" where the body could not be read.
 pub(crate) async fn read_error_body(response: Response) -> String {
     let Ok(bytes) = response.into_bytes().await else { return String::new() };
     let text = decode_body(&bytes);
@@ -75,6 +106,8 @@ async fn read_body_capped(mut response: Response, max_bytes: usize) -> Result<Ve
     Ok(all)
 }
 
+/// Whether `err` is OpenRouter refusing `request` only because it set reasoning to off on a
+/// model that cannot turn it off.
 fn reasoning_cannot_be_disabled(request: &BuiltRequest, err: &LlmError) -> bool {
     str_of(request.body.get("reasoning").and_then(|reasoning| reasoning.get("effort"))) == "none"
         && err.kind == LlmErrorKind::Provider
@@ -82,11 +115,19 @@ fn reasoning_cannot_be_disabled(request: &BuiltRequest, err: &LlmError) -> bool 
         && REASONING_IS_MANDATORY.is_match(&err.body)
 }
 
+/// How long to wait before attempt `attempt + 1`: what the provider asked for, up to
+/// `LONGEST_RETRY_WAIT`, or 1 s after the first attempt and 2 s after the second.
 fn retry_delay(err: &LlmError, attempt: u32) -> Duration {
     match err.retry_after_ms {
-        Some(ms) => Duration::from_millis(ms.min(30_000)),
+        Some(ms) => Duration::from_millis(ms).min(LONGEST_RETRY_WAIT),
         None => Duration::from_millis(1000 * 2u64.pow(attempt)), // 1s, 2s
     }
+}
+
+/// The message for a response that is a failure or cannot be used: `errors.providerError`, with
+/// `body` as the detail.
+fn provider_error(config: &Config<'_>, status: u16, body: &str) -> String {
+    t!("errors.providerError", label = config.label(), status = status, body = body)
 }
 
 /// The caller's callbacks, with a note of whether anything the user can see
@@ -114,89 +155,29 @@ impl Delivery<'_> {
     }
 }
 
-/// What ends an attempt from outside: the caller's stop, and the clock.
-/// A stalled connection would otherwise hang until manual stop. Streaming:
-/// give up if no bytes arrive for STREAM_IDLE_TIMEOUT (reset on headers and
-/// on every piece read). Non-streaming: one overall COMPLETE_TIMEOUT budget,
-/// since nothing arrives until the model has finished.
-struct Watch<'a> {
-    cancel: &'a CancellationToken,
-    deadline: Arc<Mutex<Instant>>,
-    stream: bool,
-}
-
-fn budget(stream: bool) -> Duration {
-    if stream { STREAM_IDLE_TIMEOUT } else { COMPLETE_TIMEOUT }
-}
-
-fn read_deadline(deadline: &Mutex<Instant>) -> Instant {
-    *deadline.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn push_deadline(deadline: &Mutex<Instant>, stream: bool) {
-    *deadline.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now() + budget(stream);
-}
-
-impl<'a> Watch<'a> {
-    fn new(cancel: &'a CancellationToken, stream: bool) -> Self {
-        Self { cancel, deadline: Arc::new(Mutex::new(Instant::now() + budget(stream))), stream }
-    }
-
-    /// The clock starts over.
-    fn reset(&self) {
-        push_deadline(&self.deadline, self.stream);
-    }
-
-    /// The same, as something the SSE reader can call for every piece it reads.
-    fn resetter(&self) -> Box<dyn FnMut() + Send> {
-        let (deadline, stream) = (self.deadline.clone(), self.stream);
-        Box::new(move || push_deadline(&deadline, stream))
-    }
-
-    /// A stalled stream is retried like a dropped socket. A non-streaming
-    /// request that ran out its whole budget is not: the model was working
-    /// the entire time, and a retry would start that wait (and bill) again.
-    fn ran_out(&self) -> LlmError {
-        if self.stream {
-            LlmError::new(t!("errors.connectionStalled"))
-        } else {
-            LlmError::new(t!("errors.requestTimedOut", minutes = COMPLETE_TIMEOUT.as_secs() / 60)).with_retryable(Some(false))
-        }
-    }
-
-    /// Runs `work` until it is done, the caller stops the request, or the
-    /// clock runs out. Either of the last two drops `work`, which ends the
-    /// request it was making.
-    async fn run<T>(&self, work: impl Future<Output = T>) -> Result<T, LlmError> {
-        tokio::pin!(work);
-        loop {
-            let deadline = read_deadline(&self.deadline);
-            tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => return Err(LlmError::stopped("This operation was aborted")),
-                done = &mut work => return Ok(done),
-                () = tokio::time::sleep_until(deadline) => {
-                    // Something arrived meanwhile and moved the deadline: wait on
-                    if read_deadline(&self.deadline) <= deadline {
-                        return Err(self.ran_out());
-                    }
-                }
-            }
-        }
-    }
-}
-
 impl Llm {
-    /// Stream a chat completion. Calls `on_chunk(text)` as tokens arrive,
-    /// `on_image(dataURL)` for image outputs (image-capable models),
-    /// `on_reasoning(text)` for the model's thinking, `on_finish_reason(reason)`
-    /// with the provider's stop reason (e.g. 'length' when the response was
-    /// truncated by the max-tokens limit), and `on_usage({inTokens, outTokens})`
-    /// with the provider-reported token counts when available. Returns the full
-    /// response text. Stopped through `cancel`.
+    /// Asks `config`'s provider for a reply to `messages` and returns the reply's whole text.
     ///
-    /// Transient failures (429/5xx/network) are retried with backoff, but never
-    /// once any content has reached the callbacks, and never after a stop.
+    /// `messages` and `config` are the page's own (see `request/mod.rs` and `config.rs`). The
+    /// reply is streamed unless `config.params.stream_response` is `false` or the provider only
+    /// draws pictures. Either way it reaches `callbacks` as it arrives:
+    ///
+    /// - `on_chunk(text)`: a piece of the reply's text (the whole of it when not streamed);
+    /// - `on_reasoning(text)`: a piece of the model's thinking;
+    /// - `on_image(dataURL)`: a picture the model made;
+    /// - `on_finish_reason(reason)`: once at the end, the provider's stop reason in its own
+    ///   word, where it gave one ("length", "max_tokens" or "MAX_TOKENS" mean the reply was cut
+    ///   off at the token limit);
+    /// - `on_usage(usage)`: once at the end, the token counts where the provider reported any,
+    ///   as `{inTokens, outTokens, cachedTokens, cacheWriteTokens, costUSD}` with the fields
+    ///   that were not reported left out (see `extract::usage`).
+    ///
+    /// Cancelling `cancel` stops the request; the result is then an error whose
+    /// [`LlmError::is_stopped`] is true, and what was delivered until then stays delivered.
+    ///
+    /// Transient failures (429/5xx/network) are retried with backoff, but never once any
+    /// content has reached the callbacks, and never after a stop (the module's documentation
+    /// has the whole rule).
     pub async fn send_message(
         &self,
         messages: &[Value],
@@ -238,6 +219,9 @@ impl Llm {
         }
     }
 
+    /// One attempt: makes the request and reads the response, under the watch of the caller's
+    /// stop and the clock. A response that is not a success is an error with the provider's
+    /// status, its message and the wait it asked for.
     async fn attempt_send(
         &self,
         request: &BuiltRequest,
@@ -257,111 +241,146 @@ impl Llm {
             watch.reset(); // headers arrived: the idle clock starts over
         }
         let status = response.status;
-        let provider_error = |body: &str| t!("errors.providerError", label = config.label(), status = status, body = body);
         if !response.ok() {
             // No header must mean "use the default backoff", not zero delay
             let retry_after = response
                 .header("retry-after")
-                .filter(|header| !trim(header).is_empty())
+                .filter(|header| !js_trim(header).is_empty())
                 .map(number_from_str)
                 .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
                 .map(|seconds| (seconds * 1000.0) as u64);
             let body = watch.run(read_error_body(response)).await?;
-            return Err(LlmError::new(provider_error(&body)).with_status(status).with_body(body).with_retry_after_ms(retry_after));
+            return Err(LlmError::new(provider_error(config, status, &body))
+                .with_status(status)
+                .with_body(body)
+                .with_retry_after_ms(retry_after));
         }
 
         if request.zip {
-            // Generated images only: one data URL per archived file, no text
-            let archive = watch.run(read_body_capped(response, MAX_ARCHIVE_BYTES)).await??;
-            // A 200 whose body is not a usable archive is a provider-side fault.
-            // Retrying would pay for another generation to get the same answer.
-            let images = zip_image_data_urls(&archive).map_err(|err| {
-                LlmError::new(provider_error(&format!("malformed image archive: {}", err.message())))
-                    .with_status(status)
-                    .with_retryable(Some(false))
-            })?;
-            for image in &images {
-                out.image(image);
-            }
-            out.to.finish_reason("stop");
-            return Ok(String::new());
+            return read_archive(response, config, &watch, out).await;
         }
-
         let wire = Wire::of(config.provider());
         if !stream {
-            let bytes = watch.run(response.into_bytes()).await??;
-            // A 200 with an unparseable body is a provider bug, not a transient
-            // failure: surface it once instead of retrying the whole request.
-            let json = parse_json(&decode_body(&bytes))
-                .map_err(|err| LlmError::new(provider_error(&format!("malformed JSON response: {err}"))).with_status(status))?;
-            if let Some(think) = extract::reasoning_complete(wire, &json) {
-                out.reasoning(&think);
-            }
-            let text = extract::complete(wire, &json);
-            if !text.is_empty() {
-                out.chunk(&text);
-            }
-            for image in extract::images(wire, &json) {
-                out.image(&image);
-            }
-            let reason = extract::finish_reason(wire, &json);
-            if truthy(reason) {
-                out.to.finish_reason(&display(reason));
-            }
-            if let Some(usage) = extract::usage(wire, &json) {
-                out.to.usage(&Value::Object(usage));
-            }
-            return Ok(text);
+            return read_complete(response, config, wire, &watch, out).await;
         }
-
-        let mut full = String::new();
-        let mut finish_reason: Option<Value> = None;
-        let mut usage: Option<Map<String, Value>> = None;
-        // The idle clock restarts on every chunk read, not per parsed event: a
-        // provider sending keep-alive comments while a model thinks, or a multi-MB
-        // image line still arriving, is a live connection.
-        let mut events = sse_events(
-            Some(response.body),
-            SseOptions {
-                on_activity: Some(watch.resetter()),
-                max_line_chars: if truthy(config.get("requestImages")) { MAX_SSE_IMAGE_LINE_CHARS } else { MAX_SSE_LINE_CHARS },
-            },
-        );
-        while let Some(data) = watch.run(events.next()).await? {
-            let data = data?;
-            let Ok(json) = parse_json(&data) else { continue };
-            if truthy(json.get("error")) {
-                return Err(stream_error(&json["error"], data));
-            }
-            if let Some(think) = extract::reasoning_chunk(wire, &json) {
-                out.reasoning(&think);
-            }
-            if let Some(text) = extract::chunk(wire, &json) {
-                full.push_str(&text);
-                out.chunk(&text);
-            }
-            for image in extract::images(wire, &json) {
-                out.image(&image);
-            }
-            if let Some(reason) = extract::finish_reason(wire, &json) {
-                finish_reason = Some(reason.clone());
-            }
-            if let Some(reported) = extract::usage(wire, &json) {
-                usage.get_or_insert_default().extend(reported);
-            }
-        }
-        if truthy(finish_reason.as_ref()) {
-            out.to.finish_reason(&display(finish_reason.as_ref()));
-        }
-        if let Some(usage) = usage {
-            out.to.usage(&Value::Object(usage));
-        }
-        Ok(full)
+        read_stream(response, config, wire, &watch, out).await
     }
 }
 
-/// An error the provider reported inside the stream, after a 200. It has no
-/// HTTP status of its own; `code` stands in where it is one.
+/// Reads a response that is an archive of pictures (NovelAI): every picture goes to `on_image`,
+/// the finish reason is "stop", and the reply has no text.
+async fn read_archive(response: Response, config: &Config<'_>, watch: &Watch<'_>, out: &mut Delivery<'_>) -> Result<String, LlmError> {
+    let status = response.status;
+    // Generated images only: one data URL per archived file, no text
+    let archive = watch.run(read_body_capped(response, MAX_ARCHIVE_BYTES)).await??;
+    // A 200 whose body is not a usable archive is a provider-side fault.
+    // Retrying would pay for another generation to get the same answer.
+    let images = zip_image_data_urls(&archive).map_err(|err| {
+        LlmError::new(provider_error(config, status, &format!("malformed image archive: {}", err.message())))
+            .with_status(status)
+            .with_retryable(Some(false))
+    })?;
+    for image in &images {
+        out.image(image);
+    }
+    out.to.finish_reason("stop");
+    Ok(String::new())
+}
+
+/// Reads a reply that came in one piece, as one JSON document, and hands what it holds to the
+/// callbacks in the order reasoning, text, images, finish reason, usage. Returns the text.
+async fn read_complete(
+    response: Response,
+    config: &Config<'_>,
+    wire: Wire,
+    watch: &Watch<'_>,
+    out: &mut Delivery<'_>,
+) -> Result<String, LlmError> {
+    let status = response.status;
+    let bytes = watch.run(response.into_bytes()).await??;
+    // A 200 with an unparseable body is a provider bug, not a transient
+    // failure: surface it once instead of retrying the whole request.
+    let json = parse_json(&decode_body(&bytes))
+        .map_err(|err| LlmError::new(provider_error(config, status, &format!("malformed JSON response: {err}"))).with_status(status))?;
+    if let Some(think) = extract::reasoning_complete(wire, &json) {
+        out.reasoning(&think);
+    }
+    let text = extract::complete(wire, &json);
+    if !text.is_empty() {
+        out.chunk(&text);
+    }
+    for image in extract::images(wire, &json) {
+        out.image(&image);
+    }
+    let reason = extract::finish_reason(wire, &json);
+    if truthy(reason) {
+        out.to.finish_reason(&display(reason));
+    }
+    if let Some(usage) = extract::usage(wire, &json) {
+        out.to.usage(&Value::Object(usage));
+    }
+    Ok(text)
+}
+
+/// Reads a reply that is streamed: every event's reasoning, text and images go to the
+/// callbacks as they arrive, the finish reason and the usage once at the end (the last finish
+/// reason an event named; the usage fields of all events merged). An event that is no JSON is
+/// skipped. Returns the text of all events together.
+async fn read_stream(
+    response: Response,
+    config: &Config<'_>,
+    wire: Wire,
+    watch: &Watch<'_>,
+    out: &mut Delivery<'_>,
+) -> Result<String, LlmError> {
+    let mut full = String::new();
+    let mut finish_reason: Option<Value> = None;
+    let mut usage: Option<Map<String, Value>> = None;
+    // The idle clock restarts on every chunk read, not per parsed event: a
+    // provider sending keep-alive comments while a model thinks, or a multi-MB
+    // image line still arriving, is a live connection.
+    let mut events = sse_events(
+        Some(response.body),
+        SseOptions {
+            on_activity: Some(watch.resetter()),
+            max_line_chars: if truthy(config.get("requestImages")) { MAX_SSE_IMAGE_LINE_CHARS } else { MAX_SSE_LINE_CHARS },
+        },
+    );
+    while let Some(data) = watch.run(events.next()).await? {
+        let data = data?;
+        let Ok(json) = parse_json(&data) else { continue };
+        if truthy(json.get("error")) {
+            return Err(stream_error(&json["error"], data));
+        }
+        if let Some(think) = extract::reasoning_chunk(wire, &json) {
+            out.reasoning(&think);
+        }
+        if let Some(text) = extract::chunk(wire, &json) {
+            full.push_str(&text);
+            out.chunk(&text);
+        }
+        for image in extract::images(wire, &json) {
+            out.image(&image);
+        }
+        if let Some(reason) = extract::finish_reason(wire, &json) {
+            finish_reason = Some(reason.clone());
+        }
+        if let Some(reported) = extract::usage(wire, &json) {
+            usage.get_or_insert_default().extend(reported);
+        }
+    }
+    if truthy(finish_reason.as_ref()) {
+        out.to.finish_reason(&display(finish_reason.as_ref()));
+    }
+    if let Some(usage) = usage {
+        out.to.usage(&Value::Object(usage));
+    }
+    Ok(full)
+}
+
+/// An error the provider reported inside the stream, after a 200. It has no HTTP status of its
+/// own; `code` stands in where it is one. The message is the provider's own, and the kinds that
+/// say the request itself is at fault are never retried.
 fn stream_error(error: &Value, data: String) -> LlmError {
     let message = match present(error.get("message")) {
         Some(Value::String(message)) => message.clone(),

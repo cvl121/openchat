@@ -11,9 +11,12 @@
 
 import { t } from '../../shared/i18n.js';
 
-/** A response that is nothing but image-placeholder tokens and whitespace. */
 const IMAGE_PLACEHOLDER_RE = /^(?:\s*(?:<image>|\[image\]|<img\s*\/?>))+\s*$/i;
 
+/**
+ * Whether `text` is nothing but image-placeholder tokens ("<image>", "[image]", "<img>") and
+ * whitespace.
+ */
 export function isImagePlaceholder(text) {
   return IMAGE_PLACEHOLDER_RE.test(text ?? '');
 }
@@ -33,6 +36,10 @@ export function imageFollowupAction(text, { hasImages = false, imageGenEnabled =
   return 'hint';
 }
 
+/**
+ * What the user is told when a placeholder came back and there is no image model to hand the
+ * request to.
+ */
 export function imageHintMessage() {
   return t('chat.imageHint');
 }

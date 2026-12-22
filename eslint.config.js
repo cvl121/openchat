@@ -8,8 +8,8 @@ import globals from 'globals';
 export default [
   js.configs.recommended,
   {
-    // .claude/ is gitignored local agent tooling, not part of the app
-    ignores: ['dist/**', 'node_modules/**', 'build/**', 'docs/**', '.claude/**', 'src-tauri/target*/**', 'src-tauri/gen/**'],
+    // What Cargo and Tauri generate under src-tauri/ is not source
+    ignores: ['node_modules/**', 'src-tauri/target*/**', 'src-tauri/gen/**'],
   },
   {
     languageOptions: {

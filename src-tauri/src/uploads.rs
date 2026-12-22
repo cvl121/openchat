@@ -1,21 +1,29 @@
-//! tavern://…/uploads/<file> serves a file of the uploads folder
-//! (attachments, generated images). Nothing else in the data folder is
-//! served: settings, and whatever an older install left there, are not the
-//! page's to fetch.
+//! The `tavern://` protocol: how the page shows a file of the uploads folder (an attachment,
+//! a generated image). The page has no access to the file system and its
+//! Content-Security-Policy lets images come from this scheme only, so an `<img>` is given an
+//! address of this scheme and the request arrives in [`handle`].
+//!
+//! `tavern` is only a name: the scheme's, and that of the page's bridge (`window.tavern`).
+//!
+//! Nothing but `uploads/` is served. The settings (with the API keys), the conversations, and
+//! whatever else a data folder holds are not the page's to fetch, whatever path it asks for.
 //!
 //! The page builds the address with `window.tavern.files.uploadURL(file)`:
-//! tavern://localhost/uploads%2F<file> (http://tavern.localhost/… on
-//! Windows, where the webview knows custom schemes only that way). The
-//! earlier form, tavern://data/uploads/<file>, is served too.
+//! `tavern://localhost/uploads%2F<file>` (`http://tavern.localhost/…` on Windows, where the
+//! webview knows custom schemes only in that form). Only the path of a request is read. The
+//! host is not looked at, so an address with another host and the same path names the same
+//! file.
 
 use crate::state::AppState;
-use openchat_core::dataurl::image_mime;
+use openchat_core::image_types::image_mime;
 use percent_encoding::percent_decode_str;
 use std::path::{Path, PathBuf};
 use tauri::http::{Request, Response, StatusCode};
 use tauri::{Manager, UriSchemeContext, UriSchemeResponder};
 
-/// The file a request's path names, if it is inside uploads/.
+/// The file a request's path names, if it is inside `uploads/`: `None` for the folder itself,
+/// for a path that leads out of it (`..`, encoded or not), and for one that is not UTF-8 once
+/// decoded. The file need not exist.
 pub fn upload_path(data: &openchat_core::DataFolder, uri_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode_str(uri_path).decode_utf8().ok()?;
     let relative = decoded.trim_start_matches('/');
@@ -24,15 +32,21 @@ pub fn upload_path(data: &openchat_core::DataFolder, uri_path: &str) -> Option<P
     (file != uploads && file.starts_with(&uploads)).then_some(file)
 }
 
+/// The type a file is served as: an image's by its extension, and bytes for everything else.
+/// A file of the uploads folder is never served as a page or a script, whatever it holds.
 fn content_type(file: &Path) -> &'static str {
     let extension = file.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
     image_mime(&extension).unwrap_or("application/octet-stream")
 }
 
+/// The answer for anything that is not a readable file of the uploads folder.
 fn not_found() -> Response<Vec<u8>> {
     Response::builder().status(StatusCode::NOT_FOUND).body(b"Not found".to_vec()).expect("a plain response")
 }
 
+/// Answer one `tavern://` request (registered for the scheme in `lib.rs`): the file's bytes
+/// with its type, or 404. The webview is told not to guess another type (`nosniff`) and not to
+/// keep a copy (`no-store`): the file is local, and every request reads it as it is now.
 pub fn handle<R: tauri::Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
     let data = context.app_handle().state::<AppState>().data.clone();
     let uri_path = request.uri().path().to_owned();
