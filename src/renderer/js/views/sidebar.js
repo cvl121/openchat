@@ -1,16 +1,41 @@
-// Conversation sidebar: search, pinned + recent conversations, bottom navigation.
+// The sidebar: the search field, the conversation list (pinned first, the
+// rest grouped by date, each row with its context menu), the Settings button
+// at the bottom, and the button that hides and shows the whole panel.
+//
+// The list is painted from `state.conversations`; this module never loads or
+// changes a conversation itself. Opening, renaming, exporting and deleting
+// are done by the chat view, through the functions app.js lends (`hooks`).
 
-import { el, clear, relativeDate, toast, confirmDialog, promptDialog, stripMarkdown, keyboardClickable, uiZoom, IS_MAC } from '../util.js';
-import { state, scheduleSettingsSave, runFor, isUnread } from '../state.js';
+/** @typedef {import('../model.js').ConversationListEntry} ConversationListEntry */
+
+import { el, clear, keyboardClickable, uiZoom, IS_MAC, MOD } from '../util.js';
+import { relativeDate, conversationTitle } from '../format.js';
+import { confirmDialog, promptDialog } from '../dialogs.js';
+import { state, scheduleSettingsSave } from '../state.js';
+import { runFor } from '../runs.js';
+import { isUnread } from '../unread.js';
 import { streamingDots } from '../components.js';
 import { icon } from '../icons.js';
 import { t } from '../../../shared/i18n.js';
-import { foldText, truncateChars } from '../../../shared/text.js';
+import { foldText } from '../../../shared/text.js';
 
-let callbacks = {}; // { openConversation, deleteConversation, renameConversation, newChat, navigate, globalSearch }: lent by the app shell (app.js)
+/**
+ * What app.js lends the sidebar (set by `initSidebar`, before anything here
+ * is painted):
+ *   openConversation(file), newChat()
+ *   renameConversation(file, title), deleteConversation(file)
+ *   exportConversation(file, format, doneKey)  format: 'markdown' | 'jsonl'; doneKey: the toast's locale key
+ *   navigate(view)                             show 'chat' or 'settings'
+ *   globalSearch(query)                        open the search dialog on every conversation
+ */
+let hooks = {};
 
-export function initSidebar(cb) {
-  callbacks = cb;
+/**
+ * Called once at startup, after the settings are loaded: builds the sidebar's
+ * fixed parts, paints the list, and makes the panel's edge draggable.
+ */
+export function initSidebar(lent) {
+  hooks = lent;
   renderCollapseControls();
   renderSearch();
   renderNav();
@@ -22,7 +47,9 @@ export function initSidebar(cb) {
   sidebar.addEventListener('dragover', (e) => e.preventDefault());
   sidebar.addEventListener('drop', (e) => e.preventDefault());
 
-  // Sidebar resize
+  // Sidebar resize. (The chat input's resizer in views/chat.js follows the
+  // same steps but is not the same rule: this one also ends the drag when the
+  // window loses focus, and suspends the toggle's easing meanwhile.)
   const resizer = document.getElementById('sidebar-resizer');
   resizer.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -52,7 +79,7 @@ export function initSidebar(cb) {
 // the panel slides out it docks at the window's top-left (persisted in
 // settings). CSS positions it per platform — macOS docks it beside the
 // traffic lights, other OSes get the free corner.
-const SHORTCUT_HINT = IS_MAC ? '⌘\\' : 'Ctrl+\\';
+const SHORTCUT_HINT = `${MOD}\\`;
 
 function renderCollapseControls() {
   document.body.classList.toggle('platform-mac', IS_MAC);
@@ -61,6 +88,7 @@ function renderCollapseControls() {
   applySidebarCollapsed();
 }
 
+/** Hide the sidebar, or show it again; the choice is saved (settings.sidebarCollapsed). */
 export function toggleSidebar() {
   state.settings.sidebarCollapsed = !state.settings.sidebarCollapsed;
   scheduleSettingsSave();
@@ -96,18 +124,24 @@ function renderSearch() {
   });
   input.addEventListener('input', () => {
     searchQuery = input.value;
-    renderList();
+    renderConversationList();
   });
   input.addEventListener('keydown', (e) => {
     // Enter that commits an IME composition is not a search
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && searchQuery.trim()) {
-      callbacks.globalSearch?.(searchQuery.trim());
+      hooks.globalSearch(searchQuery.trim());
     }
   });
   host.append(input);
 }
 
+/**
+ * Repaint the sidebar from `state`: the conversation list (which one is
+ * selected, generating, unread, pinned), the Settings button, and every label
+ * in the current language. Cheap enough to call after any change to the list,
+ * to `state.view` or to a run; what the user typed in the search field stays.
+ */
 export function renderSidebar() {
   // Keep the search placeholder in sync when the locale changes
   const search = document.querySelector('#sidebar-search input');
@@ -116,20 +150,12 @@ export function renderSidebar() {
     search.placeholder = searchLabel;
     search.setAttribute('aria-label', searchLabel);
   }
-  renderList();
+  renderConversationList();
   renderNav();
   applySidebarCollapsed(); // toggle label follows the current locale/state
 }
 
-function renderList() {
-  renderConversationList();
-}
-
 // --- Conversation list --------------------------------------------------------
-
-function conversationTitle(convo) {
-  return convo.metadata?.title || truncateChars(stripMarkdown(convo.preview ?? ''), 40) || t('sidebar.newConversation');
-}
 
 /** Sidebar bucket for a conversation's last-activity time. */
 function dateGroupLabel(mtime) {
@@ -169,7 +195,7 @@ function renderConversationList() {
   host.append(
     el(
       'button',
-      { class: 'new-chat-btn', onclick: () => callbacks.newChat?.() },
+      { class: 'new-chat-btn', onclick: () => hooks.newChat() },
       icon('plus'),
       el('span', {}, t('sidebar.newChat'))
     )
@@ -224,7 +250,7 @@ function conversationRow(convo, isPinned) {
       // One line per conversation: the date heading above places it in time,
       // and the exact age and size are a hover away
       title: `${relativeDate(convo.mtime)} · ${t('common.nMessages', { count: convo.messageCount })}`,
-      onclick: () => callbacks.openConversation?.(convo.file),
+      onclick: () => hooks.openConversation(convo.file),
     },
     el('div', { class: 'conv-name' }, conversationTitle(convo)),
     rowIndicator({
@@ -237,13 +263,13 @@ function conversationRow(convo, isPinned) {
       [t(isPinned ? 'sidebar.unpin' : 'sidebar.pin'), () => togglePinConversation(convo.file)],
       [t('common.rename'), async () => {
         const title = await promptDialog(t('sidebar.renameConversation'), { value: conversationTitle(convo), confirmLabel: t('common.rename') });
-        if (title?.trim()) await callbacks.renameConversation?.(convo.file, title.trim());
+        if (title?.trim()) await hooks.renameConversation(convo.file, title.trim());
       }],
-      [t('sidebar.exportMarkdown'), () => exportConversation(convo.file, 'markdown')],
-      [t('sidebar.exportJSONL'), () => exportConversation(convo.file, 'jsonl')],
+      [t('sidebar.exportMarkdown'), () => hooks.exportConversation(convo.file, 'markdown', 'sidebar.conversationExported')],
+      [t('sidebar.exportJSONL'), () => hooks.exportConversation(convo.file, 'jsonl', 'sidebar.conversationExported')],
       [t('common.delete'), async () => {
         const ok = await confirmDialog(t('sidebar.deleteConversationConfirm'));
-        if (ok) await callbacks.deleteConversation?.(convo.file);
+        if (ok) await hooks.deleteConversation(convo.file);
       }, true],
     ]);
   row.addEventListener('contextmenu', (e) => {
@@ -252,15 +278,6 @@ function conversationRow(convo, isPinned) {
   });
   keyboardClickable(row, { onContextMenu: openMenu });
   return row;
-}
-
-async function exportConversation(file, format) {
-  try {
-    const saved = await window.tavern.chats.export(file, format);
-    if (saved) toast(t('sidebar.conversationExported'), 'ok');
-  } catch (err) {
-    toast(t('common.exportFailed', { msg: err.message }), 'error');
-  }
 }
 
 let dismissActiveMenu = null;
@@ -333,22 +350,21 @@ function showMenu({ x, y }, items) {
   menu.querySelector('.ctx-menu-item')?.focus();
 }
 
+/** The Settings button under the list, marked while Settings is the view on screen. */
 function renderNav() {
   const host = document.getElementById('sidebar-nav');
   clear(host);
-  const items = [['settings', 'settings', t('nav.settings')]];
-  for (const [view, iconName, label] of items) {
-    host.append(
-      el(
-        'button',
-        {
-          class: `nav-btn${state.view === view ? ' active' : ''}`,
-          'aria-current': state.view === view ? 'page' : null,
-          onclick: () => callbacks.navigate?.(view),
-        },
-        el('span', {}, icon(iconName)),
-        label
-      )
-    );
-  }
+  const active = state.view === 'settings';
+  host.append(
+    el(
+      'button',
+      {
+        class: `nav-btn${active ? ' active' : ''}`,
+        'aria-current': active ? 'page' : null,
+        onclick: () => hooks.navigate('settings'),
+      },
+      el('span', {}, icon('settings')),
+      t('nav.settings')
+    )
+  );
 }

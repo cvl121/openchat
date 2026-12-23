@@ -330,7 +330,7 @@ export const ja = {
   'label.next': '次',
   'settings.developerMode': '開発者モード（リクエストログ、コマンドラインエージェント）',
 
-  // Chat style section
+  // Appearance section
   'settings.chatFontSize': 'チャットの文字サイズ',
   'settings.resetDefaults': 'デフォルトに戻す',
 

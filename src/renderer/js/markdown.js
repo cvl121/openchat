@@ -1,25 +1,29 @@
-// Tavern-flavored markdown renderer:
-// "quoted text" (also 「…」/『…』/“…”) gets the dialogue color, *italic* gets the action color,
-// *"quoted in asterisks"* gets italic + dialogue color, narrative text uses
-// the base color. Plus headers, bold, strikethrough, links, code (with
-// lightweight syntax highlighting and a copy button), tables, blockquotes,
-// nested lists, and rules.
+// Message text to HTML (`renderMarkdown`): headings, bold, italic,
+// strikethrough, links, inline code, code blocks (with lightweight syntax
+// highlighting and a copy button), tables, blockquotes, nested lists and
+// rules. It is a small line-by-line renderer for what models write in a chat,
+// not a complete Markdown implementation; text it does not recognise is shown
+// as typed. streamSplit.js relies on one property of it: no block (paragraph,
+// list, quote, table) continues across a blank line outside a code fence.
 //
 // All input is HTML-escaped before any markup is generated. Links are limited
-// to http(s) and open through the Rust side (misc.openExternal); CSP blocks
-// inline handlers, so clicks are handled by one delegated listener below.
+// to http(s) and open through the Rust side (misc.openExternal); the page's
+// Content-Security-Policy blocks inline handlers, so clicks on links and on
+// the copy buttons are handled by one delegated listener at the end of this
+// file.
 
 import { escapeHtml } from './util.js';
 import { t } from '../../shared/i18n.js';
 
-// Values interpolated into single-quoted attributes; input is already
-// entity-escaped, so only quotes need handling here.
+// For a value put into an attribute. The input is already escaped by
+// escapeHtml, which leaves quotes alone, so only those are handled here.
 const attrEscape = (s) => s.replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 // Code blocks are un-escaped for tokenizing, then re-escaped per token.
 const unescapeEntities = (s) =>
   s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 
+/** The markup inside one line or table cell: code, links, emphasis. `text` is already HTML-escaped. */
 function renderInline(text) {
   const saved = [];
   const protect = (html) => {
@@ -61,23 +65,20 @@ function renderInline(text) {
   });
 
   out = out.replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-  // *"quoted dialogue in asterisks"* → italic dialogue (SillyTavern convention)
-  out = out.replace(/\*("[^"*\n]+")\*/g, "<em class='md-quote'>$1</em>");
+  // Emphasis around a quotation, *"…"*, is taken ahead of bold. (A known
+  // flaw of taking it first: **"…"** loses its inner pair of asterisks here
+  // and comes out italic instead of bold.)
+  out = out.replace(/\*("[^"*\n]+")\*/g, '<em>$1</em>');
   // Bold. The text may hold single asterisks (an *emphasis* inside the bold),
   // which the italic pass below then picks up. Like CommonMark, a delimiter
   // only opens before a non-space and only closes after one, so "2 * 3 * 4"
   // and "a ** b" stay as typed.
   out = out.replace(/\*\*(?![\s*])((?:[^*\n]|\*(?!\*))+?)(?<!\s)\*\*/g, '<strong>$1</strong>');
   out = out.replace(/(?<!\w)__(?![\s_])([^_\n]+?)(?<!\s)__(?!\w)/g, '<strong>$1</strong>');
-  // Italic single-asterisk = action/emote text. Underscores only count at
-  // word edges, so snake_case names are left alone.
-  out = out.replace(/\*(?![\s*])([^*\n]+?)(?<![\s*])\*/g, "<em class='md-action'>$1</em>");
-  out = out.replace(/(?<!\w)_(?![\s_])([^_\n]+?)(?<!\s)_(?!\w)/g, "<em class='md-action'>$1</em>");
-  // Plain quoted text = dialogue (single-quoted attrs so this regex can't match them).
-  // Linear scan + whitespace check avoids quadratic backtracking on unclosed quotes.
-  out = out.replace(/"([^"\n]+)"/g, (m, inner) => (/\S/.test(inner) ? `<span class='md-quote'>"${inner}"</span>` : m));
-  // CJK dialogue quoting: 「…」/『…』 (Japanese) and “…” (Chinese/curly)
-  out = out.replace(/「[^」\n]+」|『[^』\n]+』|“[^”\n]+”/g, "<span class='md-quote'>$&</span>");
+  // Italic. Underscores only count at word edges, so snake_case names are
+  // left alone.
+  out = out.replace(/\*(?![\s*])([^*\n]+?)(?<![\s*])\*/g, '<em>$1</em>');
+  out = out.replace(/(?<!\w)_(?![\s_])([^_\n]+?)(?<!\s)_(?!\w)/g, '<em>$1</em>');
 
   out = out.replace(/\x00(\d+)\x00/g, restore);
   return out;
@@ -216,6 +217,11 @@ const parseAligns = (sep) =>
     return '';
   });
 
+/**
+ * Render message text as HTML. The result is safe to assign to `innerHTML`:
+ * the text is escaped first, and the only markup in it is what this module
+ * writes. '' for no text.
+ */
 export function renderMarkdown(raw) {
   if (!raw) return '';
   // NUL delimits renderInline's placeholders; text that carries its own could
@@ -381,8 +387,9 @@ export function renderMarkdown(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// One delegated listener for link opens and code copies (CSP forbids inline
-// handlers). Guarded so importing this module in Node tests is harmless.
+// One delegated listener for link opens and code copies (the page's
+// Content-Security-Policy forbids inline handlers). Guarded so importing this
+// module in Node tests is harmless.
 
 if (typeof document !== 'undefined') {
   document.addEventListener('click', (e) => {
@@ -390,14 +397,14 @@ if (typeof document !== 'undefined') {
     if (link) {
       e.preventDefault();
       const href = link.getAttribute('href') ?? '';
-      if (/^https?:\/\//i.test(href)) window.tavern?.misc?.openExternal?.(href);
+      if (/^https?:\/\//i.test(href)) window.tavern.misc.openExternal(href);
       return;
     }
     const btn = e.target?.closest?.('button.md-code-copy');
     if (btn) {
       const code = btn.closest('.md-code')?.querySelector('code');
       if (!code) return;
-      window.tavern?.misc?.copyText?.(code.textContent ?? '');
+      window.tavern.misc.copyText(code.textContent ?? '');
       btn.textContent = t('common.copied');
       btn.classList.add('copied');
       setTimeout(() => {

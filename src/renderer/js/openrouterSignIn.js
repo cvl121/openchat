@@ -1,8 +1,15 @@
-// The "Sign in with <provider>" control shown next to an API-key field for
-// providers that offer a browser sign-in (PROVIDERS[id].authURL). The main
-// process runs the flow; this is the button, its waiting state, and Cancel.
+// The "Sign in with OpenRouter" control shown next to an API-key field, in
+// Settings → API and in the first-run setup. The Rust side runs the browser
+// sign-in (src-tauri/crates/auth) and resolves to the key OpenRouter issues;
+// this is the button, its waiting state, and Cancel.
+//
+// OpenRouter is the only provider with a sign-in, and the only one that may
+// have one (see AGENTS.md on accounts with Anthropic and OpenAI). The control
+// is offered for a provider whose table entry has an `authURL`, and it always
+// starts OpenRouter's flow.
 
-import { el, toast } from './util.js';
+import { el } from './util.js';
+import { toast } from './toast.js';
 import { PROVIDERS } from '../../shared/providers.js';
 import { t } from '../../shared/i18n.js';
 
@@ -42,11 +49,10 @@ export function signInControl(providerId, onKey) {
     el('div', { class: 'form-inline' }, button, cancel),
     el('div', { class: 'hint' }, t('settings.signInHint', label))
   );
-  // Apply initial state (in case a sign-in was already started before this render)
-  const initialWaiting = waitingProviders.has(providerId);
-  button.disabled = initialWaiting;
-  button.textContent = initialWaiting ? t('settings.signInWaiting') : t('settings.signInWith', label);
-  cancel.style.display = initialWaiting ? '' : 'none';
+  // The state as it is now (a sign-in may already be under way), then every
+  // change. In that order: not yet subscribed, `sync` does not take the
+  // control for one that has left the page.
+  sync();
   subscribers.add(sync);
 
   button.addEventListener('click', async () => {

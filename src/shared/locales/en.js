@@ -330,7 +330,7 @@ export const en = {
   'label.next': 'Next',
   'settings.developerMode': 'Developer mode (request log, command-line agents)',
 
-  // Chat style section
+  // Appearance section
   'settings.chatFontSize': 'Chat Font Size',
   'settings.resetDefaults': 'Reset to Defaults',
 

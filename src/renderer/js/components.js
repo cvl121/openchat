@@ -1,17 +1,30 @@
-// Shared UI widgets.
+// The controls the views are built from: one labelled form row per kind of
+// setting (`sliderRow`, `checkboxRow`, `textRow`, `textareaRow`, `selectRow`),
+// the `combobox`, `iconBtn`, `externalLink` and `streamingDots`.
+//
+// A form row is given a `get` and a `set` instead of a value: it reads the
+// current value once, when it is built, and calls `set` on every change. It
+// never repaints anything else; a setter that changes what the page shows
+// asks for that itself. Each returns a `.form-row` element with the label,
+// the control, and the `hint` under it when one is given.
 
 import { el, clear } from './util.js';
 import { t } from '../../shared/i18n.js';
 
-// Unique ids so each row's <label for> (and the combobox's aria-controls)
-// points at its control
 let fieldSeq = 0;
+/**
+ * A new id, unique in the page, for a control that a `<label for>` or an
+ * `aria-controls` has to point at. For a control built outside the rows below.
+ */
 export const fieldId = () => `field-${++fieldSeq}`;
 
-/** Labeled slider + numeric input bound to a getter/setter. */
+/**
+ * A slider with a number field beside it, for a number between `min` and
+ * `max` in steps of `step`. `set` gets a number. With `softMax` the slider
+ * tops out at `max` but the number field accepts anything above it (a context
+ * size beyond the slider's range).
+ */
 export function sliderRow(label, { min, max, step, get, set, hint, softMax = false }) {
-  // softMax: the slider tops out at `max` but the number input accepts
-  // anything above it (e.g. context sizes beyond the slider's range)
   const id = fieldId();
   const slider = el('input', { type: 'range', id, min, max, step, value: Math.min(max, get()) });
   const num = el('input', { type: 'number', 'aria-label': label, min, ...(softMax ? {} : { max }), step, value: get() });
@@ -48,6 +61,7 @@ export function iconBtn({ label, ...attrs }, glyph) {
   return el('button', { ...attrs, class: `${cls} btn-text` }, caption || glyph);
 }
 
+/** A checkbox with its label beside it. `get` returns a boolean, `set` gets one. */
 export function checkboxRow(label, { get, set, hint }) {
   const box = el('input', { type: 'checkbox' });
   box.checked = get();
@@ -60,6 +74,7 @@ export function checkboxRow(label, { get, set, hint }) {
   );
 }
 
+/** A one-line text field. `set` gets the text on every keystroke, untrimmed. */
 export function textRow(label, { get, set, placeholder = '', hint }) {
   const id = fieldId();
   const input = el('input', { type: 'text', id, value: get() ?? '', placeholder });
@@ -73,6 +88,10 @@ export function textRow(label, { get, set, placeholder = '', hint }) {
   );
 }
 
+/**
+ * A text area of `rows` lines. `set` gets the text on every keystroke. With
+ * `autoGrow` it is as tall as its text needs, and never shorter than `rows`.
+ */
 export function textareaRow(label, { get, set, placeholder = '', rows = 4, hint, autoGrow = false }) {
   const id = fieldId();
   const input = el('textarea', { id, rows, placeholder }, get() ?? '');
@@ -95,6 +114,11 @@ export function textareaRow(label, { get, set, placeholder = '', rows = 4, hint,
   );
 }
 
+/**
+ * A drop-down. `options` is a list of `[value, text]` pairs: the value that
+ * is stored and the text that is shown. The option whose value is `get()` is
+ * selected; `set` gets the chosen value, always as a string.
+ */
 export function selectRow(label, { options, get, set, hint }) {
   const id = fieldId();
   const select = el(
@@ -251,6 +275,27 @@ export function combobox({ value = '', placeholder = '', emptyText = '', onChang
   };
 }
 
+/**
+ * A link that opens `url` in the system's browser and reads as the address
+ * itself. The page never navigates: the Rust side opens the address
+ * (`misc.openExternal`).
+ */
+export function externalLink(url) {
+  return el(
+    'a',
+    {
+      href: '#',
+      style: { color: 'var(--accent)' },
+      onclick: (e) => {
+        e.preventDefault();
+        window.tavern.misc.openExternal(url);
+      },
+    },
+    url
+  );
+}
+
+/** Three pulsing dots: a reply is on its way. Read out as "Generating" by a screen reader. */
 export function streamingDots() {
   // The visually-hidden label is last so the dots keep their nth-child delays
   return el(

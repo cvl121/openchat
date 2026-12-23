@@ -330,7 +330,7 @@ export const es = {
   'label.next': 'Sig.',
   'settings.developerMode': 'Modo desarrollador (registro de peticiones, agentes de línea de comandos)',
 
-  // Chat style section
+  // Appearance section
   'settings.chatFontSize': 'Tamaño de letra del chat',
   'settings.resetDefaults': 'Restablecer valores predeterminados',
 

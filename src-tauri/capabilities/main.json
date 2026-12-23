@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "What the app's page may ask of Tauri itself. Everything else it can do is one of the app's own commands (src-tauri/src/ipc/).",
+  "description": "What the app's page may ask of Tauri itself. Everything else it can do is one of the app's own commands (src-tauri/src/commands/).",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",

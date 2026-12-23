@@ -1,8 +1,9 @@
-//! Update check against GitHub Releases. This only finds out that there is a
-//! newer version and gives the page the release's address: no download, no
-//! install (the app's updater does those, once the user asks).
+//! The update check: asks GitHub for the latest release of the app's repository and says
+//! whether it is newer than the version that is running. This only finds out that there is an
+//! update and gives the page the release's address: no download, no install (the app's updater
+//! does those, once the user asks).
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, TIMEOUT_MESSAGE};
 use crate::http::{Fetch, Request};
 use crate::shared::names::GITHUB_REPO;
 use crate::version::compare_versions;
@@ -10,23 +11,34 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::time::Duration;
 
-pub fn releases_api() -> String {
+/// How long the check waits for GitHub's whole answer, headers and body. The check runs in the
+/// background once a day and when the user asks for it: a short question, which fails soon when
+/// the answer does not come.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// GitHub's API address for the latest published release (drafts and prereleases are not it).
+fn releases_api() -> String {
     format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
 }
 
-pub fn releases_page() -> String {
+/// The page a person reads the latest release on: where an update points when the release
+/// object names no address of its own.
+fn releases_page() -> String {
     format!("https://github.com/{GITHUB_REPO}/releases/latest")
 }
 
+/// A release that is newer than the running app. It is sent to the page as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Update {
+    /// The release's version, without the tag's leading "v".
     pub version: String,
+    /// The release's page, for the user to read what is new.
     pub url: String,
 }
 
 /// Whether a GitHub release object is an update worth reporting: `None` when
 /// up to date, skipped, a draft or a prerelease.
-pub fn evaluate_release(release: &serde_json::Value, current_version: &str, skipped_version: &str) -> Option<Update> {
+fn evaluate_release(release: &serde_json::Value, current_version: &str, skipped_version: &str) -> Option<Update> {
     let tag = release.get("tag_name")?.as_str()?;
     let version = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
     let flagged = |name: &str| release.get(name).is_some_and(|v| v.as_bool().unwrap_or(!v.is_null()));
@@ -43,11 +55,17 @@ pub fn evaluate_release(release: &serde_json::Value, current_version: &str, skip
     Some(Update { version: version.to_owned(), url: url.map_or_else(releases_page, str::to_owned) })
 }
 
-/// Fetch the latest release and evaluate it. `None` when up to date.
+/// Ask GitHub for the latest release and say whether it is an update: `None` when the running
+/// version (`current_version`) is the latest, or the latest is the one the user chose to skip
+/// (`skipped_version`, empty for none).
+///
+/// Fails with a translated message when GitHub answers with an HTTP error, with
+/// [`TIMEOUT_MESSAGE`] when the answer is not complete within the check's time limit, and with
+/// the network's own text when there is no connection.
 pub async fn check_for_update(fetch: &dyn Fetch, current_version: &str, skipped_version: &str) -> Result<Option<Update>> {
     let request = Request::get(releases_api()).header("Accept", "application/vnd.github+json");
     let failed = |status: String| Error::new(crate::t!("errors.updateCheckFailed", status = status));
-    let release: serde_json::Value = tokio::time::timeout(Duration::from_secs(15), async {
+    let release: serde_json::Value = tokio::time::timeout(CHECK_TIMEOUT, async {
         let response = fetch.fetch(request).await?;
         if !response.ok() {
             return Err(failed(response.status.to_string()));
@@ -55,14 +73,15 @@ pub async fn check_for_update(fetch: &dyn Fetch, current_version: &str, skipped_
         Ok(response.into_json().await?)
     })
     .await
-    .map_err(|_| Error::new("The operation was aborted due to timeout"))??;
+    .map_err(|_| Error::new(TIMEOUT_MESSAGE))??;
     Ok(evaluate_release(&release, current_version, skipped_version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::http::{Response, fetch_fn};
+    use crate::http::Response;
+    use crate::http::testing::fetch_fn;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
 

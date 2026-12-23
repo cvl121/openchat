@@ -330,7 +330,7 @@ export const zhCN = {
   'label.next': '下一个',
   'settings.developerMode': '开发者模式（请求日志、命令行代理）',
 
-  // Chat style section
+  // Appearance section
   'settings.chatFontSize': '聊天字体大小',
   'settings.resetDefaults': '恢复默认值',
 

@@ -3,6 +3,12 @@
 //! program's three streams, a way to stop it, and its exit. The app uses
 //! `start_program` (the real thing); tests hand in a stand-in, so that no
 //! test needs Claude Code or Codex CLI to be installed.
+//!
+//! This is the one place in the crate where a process is made, and it has no shell in it: a
+//! [`Launch`] is a full path and a list of arguments, each handed to the program as it is. A
+//! shell would read the arguments again (quotes, `$`, `;`), and a part of one could become a
+//! command. For the same reason the program is found by its full path (`discovery`), never
+//! looked up by name when it is started.
 
 use openchat_core::http::BoxFuture;
 use std::ffi::OsString;
@@ -19,6 +25,7 @@ use tokio::sync::{mpsc, oneshot};
 pub struct Launch {
     /// The program's full path.
     pub program: PathBuf,
+    /// Its arguments, one item each, in order.
     pub args: Vec<String>,
     /// The folder it is started in; `None` is the app's own.
     pub cwd: Option<PathBuf>,
@@ -35,47 +42,41 @@ pub enum Signal {
     Kill,
 }
 
-impl Signal {
-    pub fn name(self) -> &'static str {
-        match self {
-            Signal::Term => "SIGTERM",
-            Signal::Kill => "SIGKILL",
-        }
-    }
-}
-
 /// How a program ended: its exit code, or the name of the signal that ended it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Exit {
+    /// The exit code, where the program ended by itself.
     pub code: Option<i32>,
+    /// The name of the signal that ended it ("SIGTERM"), where one did.
     pub signal: Option<String>,
-}
-
-impl Exit {
-    pub fn code(code: i32) -> Self {
-        Self { code: Some(code), signal: None }
-    }
 }
 
 /// Stops a running program. Harmless once the program has ended.
 pub trait Killer: Send + Sync {
+    /// Tell the program to stop, the way `signal` says. Returns at once.
     fn kill(&self, signal: Signal);
 }
 
 /// A started program.
 pub struct Child {
+    /// Its standard input. Shutting it down, or dropping it, closes it.
     pub stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    /// Its standard output.
     pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+    /// Its standard error.
     pub stderr: Box<dyn AsyncRead + Send + Unpin>,
+    /// The way to stop it.
     pub killer: Arc<dyn Killer>,
     /// Resolves when the program has ended. An error is the program failing
-    /// as a process (what Node reports as the child's `error` event).
+    /// as a process (the system could not wait for it), not a bad exit code.
     pub exit: BoxFuture<'static, io::Result<Exit>>,
 }
 
-/// Starts a program: the Rust form of the JavaScript module's `setSpawn`.
+/// Starts a program. `CliAgents` holds one: `start_program` in the app, a stand-in in tests
+/// (`CliAgents::with_spawn`).
 pub type SpawnFn = Arc<dyn Fn(Launch) -> io::Result<Child> + Send + Sync>;
 
+/// The [`Killer`] of a real program: sends the signal to the task that owns the process.
 struct ProcessKiller(mpsc::UnboundedSender<Signal>);
 
 impl Killer for ProcessKiller {
@@ -85,6 +86,7 @@ impl Killer for ProcessKiller {
     }
 }
 
+/// The name of a signal ("SIGTERM"), or its number as text for one that is not in the list.
 #[cfg(unix)]
 fn signal_name(number: i32) -> String {
     let known = [
@@ -104,6 +106,7 @@ fn signal_name(number: i32) -> String {
     known.iter().find(|(n, _)| *n == number).map_or_else(|| number.to_string(), |(_, name)| (*name).to_owned())
 }
 
+/// A process's exit status as this crate reports it.
 fn exit_of(status: std::process::ExitStatus) -> Exit {
     #[cfg(unix)]
     let signal = std::os::unix::process::ExitStatusExt::signal(&status).map(signal_name);
@@ -145,7 +148,7 @@ fn deliver(child: &mut tokio::process::Child, signal: Signal) {
 /// is over at once; the program is given a moment). When nothing holds the
 /// `Child` or its `killer` any more, or the runtime shuts down, it is ended
 /// the hard way: it is never left running with nobody to read its answer.
-pub fn start_program(launch: Launch) -> io::Result<Child> {
+pub(crate) fn start_program(launch: Launch) -> io::Result<Child> {
     let mut command = tokio::process::Command::new(&launch.program);
     command
         .args(&launch.args)

@@ -1,35 +1,23 @@
-//! What a provider's payload holds, per wire format: the text, the
-//! reasoning, the images, why the model stopped, what it cost. The same
-//! functions read one streamed event and a complete response where the two
-//! are shaped alike.
+//! What a provider's payload holds, per wire format: the text, the reasoning, the images, why
+//! the model stopped, what it cost.
+//!
+//! A payload is one event of a stream or a whole reply that came in one piece, already parsed
+//! as JSON (`send.rs` does that, and decides what to do with what these functions find). There
+//! is one function per thing to find, with one arm per format ([`Wire`]); the same function
+//! reads a streamed event and a complete response where the two are shaped alike. Nothing here
+//! fails: a payload that does not hold what is asked for holds none of it.
 
-use crate::js::{display, number_value, present, str_of, text_or_empty, to_number, truthy};
+use crate::js_compat::{display, number_or_zero, number_value, or_zero, str_of, text_or_empty};
+use crate::wire::Wire;
+use openchat_core::js_compat::{present, truthy};
 use serde_json::{Map, Value};
-
-/// The three formats the providers speak. Everything that is not Claude or
-/// Gemini shares the OpenAI-compatible chat/completions one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wire {
-    Claude,
-    Gemini,
-    OpenAi,
-}
-
-impl Wire {
-    pub fn of(provider: &str) -> Self {
-        match provider {
-            "claude" => Wire::Claude,
-            "gemini" => Wire::Gemini,
-            _ => Wire::OpenAi,
-        }
-    }
-}
 
 /// Text that is there and not empty.
 fn some_text(value: Option<&Value>) -> Option<String> {
     truthy(value).then(|| text_or_empty(value))
 }
 
+/// The parts of the first candidate of a Gemini payload.
 fn gemini_parts(json: &Value) -> Option<&Vec<Value>> {
     json.get("candidates")?.get(0)?.get("content")?.get("parts")?.as_array()
 }
@@ -43,8 +31,8 @@ fn gemini_text(json: &Value, thoughts: bool) -> Option<String> {
     Some(wanted.map(|part| text_or_empty(part.get("text"))).collect())
 }
 
-/// OpenRouter: legacy `reasoning` string, or structured `reasoning_details`
-/// entries carrying text/summary. `holder` is a delta or a whole message.
+/// OpenRouter: the plain `reasoning` string, or structured `reasoning_details` entries carrying
+/// text/summary. `holder` is a delta or a whole message.
 fn openai_reasoning(holder: Option<&Value>) -> Option<String> {
     let holder = holder.filter(|holder| truthy(Some(holder)))?;
     if let Some(Value::String(reasoning)) = holder.get("reasoning")
@@ -57,6 +45,7 @@ fn openai_reasoning(holder: Option<&Value>) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+/// The first choice of a Chat Completions payload.
 fn first_choice(json: &Value) -> Option<&Value> {
     json.get("choices")?.get(0)
 }
@@ -133,14 +122,9 @@ pub(crate) fn finish_reason(wire: Wire, json: &Value) -> Option<&Value> {
     }
 }
 
-/// `a + b + …` over values that may be missing (counted as 0).
+/// The sum of token counts that may be missing (a missing one counts as 0).
 fn sum(values: &[Option<&Value>]) -> Value {
-    number_value(values.iter().map(|value| present(*value).map_or(0.0, |v| to_number(Some(v)))).sum())
-}
-
-/// `value ?? 0`.
-fn or_zero(value: Option<&Value>) -> Value {
-    present(value).cloned().unwrap_or_else(|| Value::from(0))
+    number_value(values.iter().map(|value| number_or_zero(*value)).sum())
 }
 
 /// Token usage in a streamed or complete payload, normalized to

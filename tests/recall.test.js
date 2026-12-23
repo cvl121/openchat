@@ -1,16 +1,17 @@
-// Recall, renderer side (src/renderer/js/recall.js): the search text for a
-// conversation's newest question, and how a found passage reads in the prompt.
+// src/renderer/js/recall.js, the page's part of recall: the search text for a
+// conversation's newest question, how a found passage reads in the prompt, and
+// which sources are listed under a reply.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recallQuery, recalledForPrompt, distinctSources, SHORT_QUESTION } from '../src/renderer/js/recall.js';
+import { recallQuery, recalledForPrompt, distinctSources } from '../src/renderer/js/recall.js';
 
 const user = (mes) => ({ is_user: true, mes });
 const reply = (mes) => ({ is_user: false, mes });
 
 test('recallQuery: the newest user message, joined with the one before it when it is short', () => {
   const long = 'Which migration tool should we use for the Postgres schema in the new service?';
-  assert.ok(long.length >= SHORT_QUESTION);
+  assert.ok(long.length >= 60, 'long enough to be searched alone');
   assert.equal(recallQuery([user('earlier'), reply('answer'), user(long)]), long);
   // A short follow-up names its subject in the question before it
   assert.equal(recallQuery([user(long), reply('Flyway.'), user('  And for MySQL? ')]), `${long}\nAnd for MySQL?`);

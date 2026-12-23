@@ -1,7 +1,8 @@
-// The image-generation chat flow: placeholder detection, re-route decisions,
-// and error decoration. These guard the two real-world failure modes:
-// a chat model answering an image request with a literal "<image>" token,
-// and a mistyped image-model ID surfacing as a bare provider error.
+// src/renderer/js/imageFlow.js, the image-generation chat flow: placeholder
+// detection, re-route decisions, and error decoration. These guard two
+// failures seen with real providers: a chat model answering an image request
+// with a literal "<image>" token, and a mistyped image-model ID surfacing as a
+// bare provider error.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,9 +59,8 @@ test('imageFollowupAction: placeholder without image → reroute when enabled, o
   assert.equal(imageFollowupAction('<image>', { imageGenEnabled: false }), 'hint');
 });
 
-test('hint message tells the user what to do', () => {
+test('imageHintMessage names the setting to turn on and sends the user to the image button', () => {
   assert.match(imageHintMessage(), /Image Generation/);
-  // The two apps name the button differently; in both, the hint sends the user to a button
   assert.match(imageHintMessage(), /\bbutton\b/);
 });
 

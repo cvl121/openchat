@@ -1,21 +1,44 @@
 //! The application menu, the small menu a right-click on a link gets, and
 //! what choosing an item does.
+//!
+//! An item is one of three kinds:
+//! - Predefined by Tauri (`PredefinedMenuItem`: undo, copy, paste, minimize…): the system does
+//!   the work, and nothing here hears of it.
+//! - Acted on by the Rust side: quit, the zoom, full screen, the developer tools, Copy Link.
+//! - Acted on by the page: New Chat, Settings, Search, Chat History, Regenerate. Choosing one
+//!   emits a `menu:` event ([`crate::events`]), and the page does what its own button for it
+//!   does.
+//!
+//! An item of the last two kinds has an id, given where the menu is built ([`build`]) and
+//! matched where a choice arrives ([`on_event`]): the two lists have to agree.
+//!
+//! Labels: the File, Chat and View menus and the items the page acts on are in the UI language
+//! (`t`, keys `menu.…`). The other labels written out below ("Edit", "Window", "Quit", the zoom
+//! items, full screen, the developer tools) are English in every language: the dictionaries
+//! have no key for them. A predefined item that is passed no text has the text Tauri gives it.
 
+use crate::events;
 use crate::state::AppState;
-use crate::window::{create_window, main_window};
+use crate::window::{change_zoom, main_window, show_or_create};
 use openchat_core::{APP_NAME, t};
 use tauri::menu::{AboutMetadata, Menu, MenuBuilder, MenuEvent, MenuItem, PredefinedMenuItem, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
+/// What one Zoom In multiplies the zoom by, and one Zoom Out divides it by. The bounds are with
+/// the rest of the zoom, in `window.rs`.
 const ZOOM_STEP: f64 = 1.1;
-const ZOOM_MIN: f64 = 0.5;
-const ZOOM_MAX: f64 = 3.0;
 
+/// A menu item of the app's own: enabled, with the id [`on_event`] knows it by.
 fn item(app: &AppHandle, id: &str, label: impl AsRef<str>, accelerator: Option<&str>) -> tauri::Result<MenuItem<Wry>> {
     MenuItem::with_id(app, id, label, true, accelerator)
 }
 
 /// Build the menu in the current UI language. Called again when the language changes.
+///
+/// macOS has the application menu (About, Settings, Hide, Quit) in front; on the other systems
+/// Settings and Quit are in File. Quit is an item of the app's own everywhere, not the
+/// predefined one: it has to go through `crate::quit`, which lets the page write what it has
+/// pending first.
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let is_mac = cfg!(target_os = "macos");
     let settings = || item(app, "settings", t("menu.settings"), Some("CmdOrCtrl+,"));
@@ -98,46 +121,32 @@ pub fn install(app: &AppHandle) {
     }
 }
 
-/// An item the page acts on. macOS keeps the app (and this menu) alive with
-/// every window closed: an item chosen then brings a window back instead of
-/// doing nothing.
-fn send(app: &AppHandle, channel: &str) {
+/// An item the page acts on: emit its event (no payload) to the window. macOS keeps the app
+/// (and this menu) alive with every window closed: an item chosen then brings a window back
+/// instead of doing nothing. The new window is not sent the event.
+fn tell_page(app: &AppHandle, event: &str) {
     match main_window(app) {
         Some(window) => {
-            let _ = window.emit(channel, ());
+            let _ = window.emit(event, ());
         }
-        None => {
-            if let Err(err) = create_window(app) {
-                eprintln!("[window] could not open the window: {err}");
-            }
-        }
+        None => show_or_create(app),
     }
 }
 
-fn zoom(app: &AppHandle, change: impl Fn(f64) -> f64) {
-    let state = app.state::<AppState>();
-    let factor = {
-        let mut zoom = state.zoom.lock().unwrap();
-        *zoom = change(*zoom).clamp(ZOOM_MIN, ZOOM_MAX);
-        *zoom
-    };
-    if let Some(window) = main_window(app) {
-        let _ = window.set_zoom(factor);
-    }
-    state.save_zoom(factor);
-}
-
+/// What choosing an item does, by the item's id. The handler for every menu of the app
+/// (`lib.rs` registers it): the application menu and the link menu arrive here alike.
+/// Predefined items never do.
 pub fn on_event(app: &AppHandle, event: MenuEvent) {
     match event.id().as_ref() {
-        "settings" => send(app, "menu:settings"),
-        "newChat" => send(app, "menu:newChat"),
-        "search" => send(app, "menu:search"),
-        "history" => send(app, "menu:history"),
-        "regenerate" => send(app, "menu:regenerate"),
+        "settings" => tell_page(app, events::MENU_SETTINGS),
+        "newChat" => tell_page(app, events::MENU_NEW_CHAT),
+        "search" => tell_page(app, events::MENU_SEARCH),
+        "history" => tell_page(app, events::MENU_HISTORY),
+        "regenerate" => tell_page(app, events::MENU_REGENERATE),
         "quit" => crate::quit(app),
-        "zoomReset" => zoom(app, |_| 1.0),
-        "zoomIn" => zoom(app, |z| z * ZOOM_STEP),
-        "zoomOut" => zoom(app, |z| z / ZOOM_STEP),
+        "zoomReset" => change_zoom(app, |_| 1.0),
+        "zoomIn" => change_zoom(app, |z| z * ZOOM_STEP),
+        "zoomOut" => change_zoom(app, |z| z / ZOOM_STEP),
         "fullscreen" => {
             if let Some(window) = main_window(app) {
                 let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
@@ -149,7 +158,7 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
             }
         }
         "link:copy" => {
-            // The link the menu was opened on (ipc: context_menu_link)
+            // The link the menu was opened on (command context_menu_link, commands/app.rs)
             if let Some(url) = app.state::<AppState>().menu_link.lock().unwrap().take()
                 && let Err(err) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(url))
             {
@@ -162,7 +171,9 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
 
 /// The menu a right-click on a link gets: Copy Link, and nothing else. (Text
 /// fields and selected text keep the webview's own menu, with the system's
-/// clipboard, spelling and look-up items; everywhere else there is none.)
+/// clipboard, spelling and look-up items; everywhere else there is none: the page decides
+/// which, in `src/renderer/js/windowChrome.js`.) The link is kept in `AppState::menu_link`
+/// until the item is chosen, because a choice arrives in [`on_event`] as an id alone.
 pub fn popup_link_menu(app: &AppHandle, url: String) -> tauri::Result<()> {
     let Some(window) = main_window(app) else { return Ok(()) };
     *app.state::<AppState>().menu_link.lock().unwrap() = Some(url);

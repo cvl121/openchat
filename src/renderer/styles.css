@@ -65,7 +65,7 @@ html, body {
 #titlebar {
   position: fixed;
   top: 0; left: 0; right: 0;
-  height: 38px; /* shell.js TITLE_STRIP_HEIGHT: a press in this strip moves the window */
+  height: 38px; /* windowChrome.js TITLE_STRIP_HEIGHT: a press in this strip moves the window */
   z-index: 5;
   pointer-events: none;
 }
@@ -181,9 +181,10 @@ body.text-buttons #sidebar-nav .nav-btn > span:first-child { display: none; }
 }
 /* While the resizer drags, track the pointer 1:1 instead of easing after it */
 body.sidebar-resizing #sidebar-toggle { transition: none; }
-/* Collapsed: dock at the top-left. macOS (hiddenInset) has the traffic
-   lights in the corner itself, so land just right of them; Windows/Linux
-   keep their native title bar above the page, so the corner is free. */
+/* Collapsed: dock at the top-left. On macOS the page reaches under the title
+   bar and the traffic lights sit in the corner itself, so land just right of
+   them; Windows/Linux keep their native title bar above the page, so the
+   corner is free. */
 body:has(#app.sidebar-collapsed) #sidebar-toggle { left: 10px; }
 body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px / var(--ui-scale)); }
 
@@ -276,21 +277,12 @@ body.platform-mac:has(#app.sidebar-collapsed) #sidebar-toggle { left: calc(80px 
   height: calc(100 * var(--vh));
 }
 
-.empty-state {
-  display: flex; flex-direction: column;
-  align-items: center; justify-content: center;
-  height: 100%; gap: 12px;
-  color: var(--text-dim);
-  text-align: center;
-}
-.empty-state h2 { color: var(--text); font-size: 18px; }
-
 /* ------------------------------------------------------------------- Chat */
 
 #chat-root { display: flex; flex-direction: column; height: calc(100 * var(--vh)); position: relative; }
 
 /* The toolbar sits in the window's title strip: a press on its empty parts
-   moves the window, its controls stay clickable (shell.js). */
+   moves the window, its controls stay clickable (windowChrome.js). */
 .chat-toolbar {
   display: flex; align-items: center; gap: 4px;
   height: 40px;
@@ -369,9 +361,9 @@ body.platform-mac #app.sidebar-collapsed .chat-toolbar { padding-left: calc(80px
   gap: 2px;
 }
 
-/* A message is its text and, under it, a quiet row of actions. No avatars
-   and no name line: your own messages sit in a bubble on the right, replies
-   are plain text across the column. */
+/* A message is its text and, under it, a quiet row of actions. Which side
+   it is on says who wrote it: your own messages sit in a bubble on the right,
+   replies are plain text across the column. */
 .msg {
   display: flex;
   flex-direction: column;
@@ -949,7 +941,7 @@ button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
 /* Message actions stay reachable by keyboard, not just hover */
 .msg:focus-within :is(.msg-actions, .msg-time, .swipe-bar.solo) { opacity: 1; }
 
-/* --------------------------- Markdown upgrades: links, tables, code blocks */
+/* ----------------------------------- Markdown: links, tables, code blocks */
 
 :root {
   --tok-comment: light-dark(#8a8a96, #6f7487);

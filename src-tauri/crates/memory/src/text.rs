@@ -1,40 +1,39 @@
-//! Text: segmentation, terms, chunking, reading a conversation file (pure functions).
+//! Text: how a text is split into words for the index, and which words of a question are
+//! searched for (pure functions).
 //!
-//! Scripts written without spaces (Japanese, Chinese, Thai) are where this
-//! differs from src/main/memory.js. That one asks `Intl.Segmenter` for words,
-//! which ICU finds with a dictionary. There is no dictionary here: in the
-//! index every character of such a script stands alone, and a word of the
-//! question is looked up as the phrase of its characters. See `segment_text`,
-//! `index_text` and `query_terms`.
+//! The full-text index splits a text into words at spaces and punctuation. That is right for
+//! scripts that put spaces between words. Japanese, Chinese and Thai do not, and telling their
+//! words apart takes a dictionary, which this crate does not have. It does without one:
+//!
+//! - in the index every character of such a script stands alone ([`index_text`]);
+//! - a word of the question is looked up as the phrase of its characters ([`match_phrase`]),
+//!   which finds it wherever it is written, inside a longer word too;
+//! - a long run of ideographs or Thai letters in a question, which may be several words, is
+//!   searched by its overlapping stretches (`grams`, used by [`query_terms`]).
+//!
+//! [`segment_text`] and [`tokens`] turn a question into words; [`query_terms`] keeps the ones
+//! worth searching for.
 
+use openchat_core::js_compat::js_trim;
 use regex::Regex;
-use serde::Serialize;
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Target size of one indexed passage, in characters.
-pub const CHUNK_CHARS: usize = 1200;
+/// The most terms one question is searched by: the first this many, in order of appearance.
 const MAX_QUERY_TERMS: usize = 24;
 
-// ---------------------------------------------------------------------------
-// What JavaScript calls white space
+/// The characters JavaScript calls white space (what `openchat_core::js_compat::is_js_space`
+/// takes), for use inside a character class of a pattern. The page and the store decide with
+/// that set whether a message or a line is empty, and this crate has to agree with them.
+pub(crate) const JS_SPACE: &str = r"\t\n\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
 
-pub(crate) use openchat_core::js::{is_space as is_js_space, trim as js_trim, truthy};
-
-/// What `is_js_space` takes, for use inside a character class.
-const JS_SPACE: &str = r"\t\n\x0B\x0C\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
-
-/// `s.replace(/\s+/g, ' ').trim()`: a text on one line.
+/// A text on one line: every run of white space becomes one space, and the ends are trimmed.
 pub(crate) fn on_one_line(s: &str) -> String {
     static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("[{JS_SPACE}]+")).unwrap());
     js_trim(&SPACES.replace_all(s, " ")).to_owned()
 }
-
-// ---------------------------------------------------------------------------
-// Segmentation
 
 /// Scripts with no spaces between words.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,8 +45,7 @@ enum Script {
 }
 
 /// An ideograph. The iteration marks and the supplementary planes are counted
-/// in (the JavaScript ranges stop at U+FAFF): 人々 is one word, and 𠮷 a
-/// character like any other.
+/// in: 人々 is one word, and 𠮷 a character like any other.
 fn is_han(c: char) -> bool {
     matches!(
         c,
@@ -70,8 +68,7 @@ fn is_unspaced(c: char) -> bool {
     script_of(c).is_some()
 }
 
-/// A segment that is a word (or part of one) and not punctuation or space:
-/// what `Intl.Segmenter` reports as `isWordLike`.
+/// A segment that is a word (or part of one) and not punctuation or space.
 fn is_word_like(part: &str) -> bool {
     part.chars().any(char::is_alphanumeric)
 }
@@ -80,11 +77,11 @@ fn is_word_like(part: &str) -> bool {
 /// separated, with a space after each word in scripts that run them together.
 ///
 /// A word of such a script is, here, a run of one script: 東京都の予算について
-/// reads 東京都 の 予算 について. (ICU's dictionary gives 東京 都 の 予算
-/// について.) Chinese has no change of script to go by, so a clause comes out
-/// as one word; `query_terms` cuts those into pairs. Everywhere else the
-/// boundaries are the Unicode ones (UAX #29), as with ICU.
-pub fn segment_text(text: &str) -> String {
+/// reads 東京都 の 予算 について. (A dictionary would also part 東京 from 都.)
+/// Chinese has no change of script to go by, so a clause comes out as one
+/// word; `query_terms` cuts those into pairs. Everywhere else the boundaries
+/// are the Unicode ones (UAX #29).
+pub(crate) fn segment_text(text: &str) -> String {
     if !text.chars().any(is_unspaced) {
         return text.to_owned();
     }
@@ -123,7 +120,7 @@ pub fn segment_text(text: &str) -> String {
 /// each character is a word of its own, and a search for 予算 is a search for
 /// 予 followed by 算 (see `match_phrase`): it finds the word wherever it is
 /// written, inside a longer one too, and needs no dictionary to do it.
-pub fn index_text(text: &str) -> String {
+pub(crate) fn index_text(text: &str) -> String {
     if !text.chars().any(is_unspaced) {
         return text.to_owned();
     }
@@ -159,7 +156,7 @@ pub(crate) fn match_phrase(term: &str) -> String {
 /// of other scripts stay: a kana voicing mark is part of the letter. The FTS
 /// tokenizer does its own folding on top; this one is for telling a question's
 /// words apart and dropping the empty ones.
-pub fn tokens(text: &str) -> Vec<String> {
+pub(crate) fn tokens(text: &str) -> Vec<String> {
     static NOT_A_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^\p{L}\p{N}\p{M}]+").unwrap());
     let folded = segment_text(text).nfd().filter(|c| !matches!(c, '\u{0300}'..='\u{036f}')).nfc().collect::<String>().to_lowercase();
     NOT_A_WORD.split(&folded).filter(|word| !word.is_empty()).map(str::to_owned).collect()
@@ -207,8 +204,10 @@ fn grams(word: &str) -> Vec<String> {
     letters.windows(size).map(<[&str]>::concat).collect()
 }
 
-/// The distinct words of a question worth searching for, in order of appearance.
-pub fn query_terms(text: &str) -> Vec<String> {
+/// The distinct words of a question worth searching for, in order of appearance:
+/// lower-cased, without the words on the stop list, without single letters, and
+/// `MAX_QUERY_TERMS` of them at most. Empty when the question is made of nothing else.
+pub(crate) fn query_terms(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     for word in tokens(text) {
@@ -232,199 +231,6 @@ pub fn query_terms(text: &str) -> Vec<String> {
         }
     }
     out
-}
-
-// ---------------------------------------------------------------------------
-// Chunking
-
-/// The passages being filled. Lengths are counted in characters, where the
-/// JavaScript counts UTF-16 units: a passage is never cut inside a character,
-/// and text outside the basic plane (emoji, rare ideographs) fills a passage
-/// with up to twice as many units as it would there.
-struct Passages {
-    chunks: Vec<String>,
-    current: String,
-    current_chars: usize,
-    max: usize,
-}
-
-impl Passages {
-    fn flush(&mut self) {
-        let trimmed = js_trim(&self.current);
-        if !trimmed.is_empty() {
-            self.chunks.push(trimmed.to_owned());
-        }
-        self.current.clear();
-        self.current_chars = 0;
-    }
-
-    fn add(&mut self, piece: &str, joiner: &str) {
-        let piece_chars = piece.chars().count();
-        let joiner_chars = joiner.chars().count();
-        if !self.current.is_empty() && self.current_chars + joiner_chars + piece_chars > self.max {
-            self.flush();
-        }
-        if !self.current.is_empty() {
-            self.current.push_str(joiner);
-            self.current_chars += joiner_chars;
-        }
-        self.current.push_str(piece);
-        self.current_chars += piece_chars;
-    }
-}
-
-/// Where the first `max` characters of `s` end, if it has more than that.
-fn end_of_first(s: &str, max: usize) -> Option<usize> {
-    s.char_indices().nth(max).map(|(at, _)| at)
-}
-
-/// Split a text into passages of about `max` characters, on paragraph breaks
-/// where there are any, then on line and sentence ends, and only then mid-text.
-pub fn chunk_text(text: &str, max: usize) -> Vec<String> {
-    static PARAGRAPH_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"\n[{JS_SPACE}]*\n")).unwrap());
-    let max = max.max(1);
-    let mut passages = Passages { chunks: Vec::new(), current: String::new(), current_chars: 0, max };
-    for paragraph in PARAGRAPH_BREAK.split(text) {
-        if js_trim(paragraph).is_empty() {
-            continue;
-        }
-        if end_of_first(paragraph, max).is_none() {
-            passages.add(paragraph, "\n\n");
-            continue;
-        }
-        // A paragraph longer than a passage: fill passages line by line, and
-        // break a line that is itself too long at a sentence end or a space
-        for line in paragraph.split('\n') {
-            let mut rest = line;
-            while let Some(end) = end_of_first(rest, max) {
-                let window = &rest[..end];
-                // Past the middle of the window, counted in characters
-                let past_half = |at: usize| 2 * window[..at].chars().count() > max;
-                let sentence = [". ", "。", "? ", "! "].iter().filter_map(|mark| window.rfind(mark)).max();
-                let space = window.rfind(' ');
-                let at = match (sentence, space) {
-                    // After the full stop (or question or exclamation mark), not before it
-                    (Some(at), _) if past_half(at) => at + window[at..].chars().next().map_or(0, char::len_utf8),
-                    (_, Some(at)) if past_half(at) => at,
-                    _ => window.len(),
-                };
-                passages.add(&rest[..at], "\n");
-                passages.flush();
-                rest = rest[at..].trim_start_matches(is_js_space);
-            }
-            if !js_trim(rest).is_empty() {
-                passages.add(rest, "\n");
-            }
-        }
-    }
-    passages.flush();
-    passages.chunks
-}
-
-// ---------------------------------------------------------------------------
-// Conversation files
-
-/// Who wrote a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    User,
-    Assistant,
-}
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-        }
-    }
-}
-
-/// A message worth indexing. `seq` is its index in the chat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ChatMessage {
-    pub seq: i64,
-    pub role: Role,
-    pub date: String,
-    pub text: String,
-}
-
-/// What `parse_chat_lines` read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ParsedChat {
-    pub title: String,
-    pub messages: Vec<ChatMessage>,
-    /// The index the next message of the conversation will have.
-    pub next_seq: i64,
-}
-
-/// Read a conversation file the way the store does (a header line, then one
-/// message per line; a line that is no message object is skipped and takes no
-/// index), and keep what is worth indexing. `start_seq` is the index of the
-/// first message among `lines`; `has_header` is false for lines from the
-/// middle of a file.
-pub fn parse_chat_lines<S: AsRef<str>>(lines: &[S], start_seq: i64, has_header: bool) -> ParsedChat {
-    let mut title = String::new();
-    let mut seq = start_seq;
-    let mut messages = Vec::new();
-    let mut take = |value: &Value| {
-        let Value::Object(message) = value else { return };
-        if let Some(Value::String(text)) = message.get("mes")
-            && !js_trim(text).is_empty()
-            && !truthy(message.get("is_system"))
-        {
-            messages.push(ChatMessage {
-                seq,
-                role: if truthy(message.get("is_user")) { Role::User } else { Role::Assistant },
-                date: message.get("send_date").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                text: text.clone(),
-            });
-        }
-        seq += 1;
-    };
-    for (i, line) in lines.iter().enumerate() {
-        let Ok(parsed) = openchat_core::js::parse_json(line.as_ref()) else { continue };
-        if i == 0 && has_header {
-            if let Value::Object(header) = &parsed {
-                match (header.get("mes"), header.get("title")) {
-                    (Some(Value::String(_)), _) => take(&parsed), // no header: the file starts with a message
-                    (_, Some(Value::String(found))) => title = found.clone(),
-                    _ => {}
-                }
-            }
-            continue;
-        }
-        take(&parsed);
-    }
-    ParsedChat { title, messages, next_seq: seq }
-}
-
-/// The lines of a file that hold anything.
-pub(crate) fn split_lines(text: &str) -> Vec<&str> {
-    text.split('\n').filter(|line| !js_trim(line).is_empty()).collect()
-}
-
-/// Give each reply the question before it. `earlier(seq)` supplies a question
-/// that is not among `messages` (it was indexed on an earlier pass).
-pub(crate) fn questions_for<E>(
-    messages: &[ChatMessage],
-    mut earlier: impl FnMut(i64) -> Result<String, E>,
-) -> Result<HashMap<i64, String>, E> {
-    let by_seq: HashMap<i64, &ChatMessage> = messages.iter().map(|m| (m.seq, m)).collect();
-    let mut questions = HashMap::new();
-    for message in messages.iter().filter(|m| m.role == Role::Assistant) {
-        let question = match by_seq.get(&(message.seq - 1)) {
-            Some(asked) if asked.role == Role::User => asked.text.clone(),
-            Some(_) => String::new(),
-            None => earlier(message.seq - 1)?,
-        };
-        if !question.is_empty() {
-            questions.insert(message.seq, question);
-        }
-    }
-    Ok(questions)
 }
 
 #[cfg(test)]
@@ -474,49 +280,38 @@ mod tests {
     }
 
     #[test]
-    fn chunks_are_measured_in_characters() {
-        // 1500 ideographs are three bytes each and one character each
-        let text = "漢".repeat(1500);
-        let chunks = chunk_text(&text, CHUNK_CHARS);
-        assert_eq!(chunks.iter().map(|c| c.chars().count()).collect::<Vec<_>>(), [1200, 300]);
-        // A long line breaks after a sentence end past the middle, else at a space
-        let line = format!("{}. {}", "a".repeat(700), "b".repeat(700));
-        assert_eq!(chunk_text(&line, CHUNK_CHARS), [format!("{}.", "a".repeat(700)), "b".repeat(700)]);
-        let line = format!("{} {}", "a".repeat(700), "b".repeat(700));
-        assert_eq!(chunk_text(&line, CHUNK_CHARS), ["a".repeat(700), "b".repeat(700)]);
-        let line = format!("{}。{}", "あ".repeat(700), "い".repeat(700));
-        assert_eq!(chunk_text(&line, CHUNK_CHARS), [format!("{}。", "あ".repeat(700)), "い".repeat(700)]);
-        // Lines of a long paragraph fill a passage together
-        let paragraph = (0..40).map(|i| format!("line {i} {}", "word ".repeat(12))).collect::<Vec<_>>().join("\n");
-        let chunks = chunk_text(&paragraph, CHUNK_CHARS);
-        assert!(chunks.len() > 1);
-        assert!(chunks.iter().all(|c| c.chars().count() <= CHUNK_CHARS));
-        assert!(chunks[0].contains("line 0 ") && chunks[0].contains("\nline 1 "));
+    fn spaced_scripts_pass_through_and_unspaced_ones_get_word_breaks() {
+        assert_eq!(segment_text("The quarterly budget report"), "The quarterly budget report");
+        let japanese = segment_text("東京都の予算について質問しました");
+        assert!(japanese.split(' ').any(|word| word == "予算"), "{japanese}");
+        // Nothing is lost: removing the added spaces gives the text back
+        assert_eq!(japanese.replace(' ', ""), "東京都の予算について質問しました");
     }
 
     #[test]
-    fn javascript_white_space_is_what_separates() {
-        // A no-break space between the line ends is still a paragraph break
-        assert_eq!(chunk_text("one\n\u{a0}\ntwo", 3), ["one", "two"]);
+    fn tokens_fold_case_and_latin_accents_and_keep_kana_voicing_marks() {
+        assert_eq!(tokens("José asked: ¿Dónde ESTÁ?"), ["jose", "asked", "donde", "esta"]);
+        assert!(tokens("ばら").concat().contains('ば'));
+        assert_eq!(tokens("snake_case v2.1"), ["snake", "case", "v2", "1"]);
+    }
+
+    #[test]
+    fn query_terms_drop_filler_and_repeats_and_keep_what_carries_the_question() {
+        assert_eq!(
+            query_terms("What was the name of the Postgres migration tool, the tool we chose?"),
+            ["name", "postgres", "migration", "tool", "chose"]
+        );
+        assert_eq!(query_terms("and what about it?"), Vec::<String>::new());
+        assert_eq!(query_terms("  "), Vec::<String>::new());
+        // A lone ideograph can be a word; a lone kana or letter is not
+        assert!(query_terms("犬の名前").iter().any(|term| term == "犬"));
+        assert!(!query_terms("犬の名前").iter().any(|term| term == "の"));
+        let many = (0..80).map(|i| format!("word{i}")).collect::<Vec<_>>().join(" ");
+        assert!(query_terms(&many).len() <= 24);
+    }
+
+    #[test]
+    fn a_text_on_one_line_has_single_spaces_whatever_the_white_space_was() {
         assert_eq!(on_one_line("  a\n\n b\u{3000}c\t"), "a b c");
-        assert_eq!(split_lines("a\n\n \u{feff}\nb\r\n"), ["a", "b\r"]);
-    }
-
-    #[test]
-    fn truthiness_is_javascripts() {
-        let lines = [
-            r#"{"mes":"a","is_user":1}"#,
-            r#"{"mes":"b","is_user":0}"#,
-            r#"{"mes":"c","is_user":"yes","is_system":""}"#,
-            r#"{"mes":"d","is_system":"x"}"#,
-            r#"{"mes":7}"#,
-            r#"[1]"#,
-            r#"{"mes":"  "}"#,
-        ];
-        let parsed = parse_chat_lines(&lines, 5, false);
-        let seen: Vec<_> = parsed.messages.iter().map(|m| (m.seq, m.role, m.text.as_str())).collect();
-        assert_eq!(seen, [(5, Role::User, "a"), (6, Role::Assistant, "b"), (7, Role::User, "c")]);
-        // Every object takes an index, read as a message or not; the array takes none
-        assert_eq!(parsed.next_seq, 11);
     }
 }

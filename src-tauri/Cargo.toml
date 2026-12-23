@@ -16,6 +16,9 @@ openchat-memory = { path = "crates/memory" }
 openchat-agents = { path = "crates/agents" }
 openchat-auth = { path = "crates/auth" }
 serde = { version = "1", features = ["derive"] }
+# `preserve_order`: a JSON object keeps its keys in the order they were read. The settings, a
+# conversation's header and its messages are read and written back as JSON values, and a file
+# has to come out with its keys where they were. `indexmap` is the map that does it.
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = { version = "2", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "io-util", "net", "process", "fs"] }
@@ -28,8 +31,15 @@ uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 tempfile = "3"
 
+# Every crate of the workspace, the app package included, inherits these (`[lints] workspace =
+# true` in its manifest).
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# Every public item is documented, and the build says so when one is not. `npm run lint` turns
+# the warning into an error.
+[workspace.lints.rust]
+missing_docs = "warn"
 
 [package]
 name = "openchat"
@@ -44,13 +54,20 @@ build = "build.rs"
 [lints]
 workspace = true
 
+# The app is a library, and `src/main.rs` is the program that starts it: that file holds the
+# entry point and the attribute that keeps Windows from opening a console, nothing else. The
+# library cannot have the package's name: the build writes files named after each (debug
+# symbols among them), and two targets of one name would overwrite each other's.
 [lib]
 name = "openchat_lib"
 path = "src/lib.rs"
 
 [features]
-# The end-to-end harness's way in (tests/e2e/harness.js): a loopback port that
-# runs JavaScript in the window. Never in a build that is shipped.
+# The end-to-end harness's way in (tests/e2e/harness.js, src/e2e.rs): a loopback port that
+# runs JavaScript in the window, and API keys stored without the system's key store. Never in
+# a build that is shipped, and nothing passes it for one: `npm run dist` and the release
+# workflow run `tauri build` with no feature. Only `npm run test:e2e` builds with it, and that
+# is a debug build.
 e2e = []
 
 [build-dependencies]
@@ -66,34 +83,52 @@ openchat-auth.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
 base64.workspace = true
 uuid.workspace = true
+# `devtools`: the webview's inspector is there in a release build too, so that the menu's
+# View → Toggle Developer Tools works in the app a user has installed (src/menu.rs). Without
+# the feature only a debug build has it.
 tauri = { version = "2.13", features = ["devtools"] }
+# The plugins are used from Rust only: the page is granted none of their commands
+# (capabilities/main.json).
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
+# Opening a link in the user's browser
 open = "5"
+# Deleting into the system's trash (src/trash.rs)
 trash = "5"
+# The clipboard, for text only: the default features are for images, which the app never copies
 arboard = { version = "3", default-features = false }
+# The system's language, for a user who has not picked one
 sys-locale = "0.3"
+# Reading the path of a tavern:// request (src/uploads.rs)
 percent-encoding = "2"
-# The stored API keys: a key the operating system keeps, AES-GCM with it;
-# and reading what the Electron versions stored (see secrets.rs)
+
+# The stored API keys (src/secrets/): AES-256-GCM under a key the operating system keeps.
+# `keyring` reaches the key store of each system: the Keychain, the Credential Manager, and on
+# Linux the Secret Service, spoken to over D-Bus with Rust's own cryptography (no OpenSSL).
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 aes-gcm = "0.10"
+# Only for reading the API keys that versions before 0.10 stored, in the format of Chromium's
+# os_crypt (src/secrets/os_crypt.rs). These four, and `windows` below, go when that file goes.
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 pbkdf2 = "0.12"
 sha1 = "0.10"
 
+# The Windows data-protection API, which wraps the key of the os_crypt format there
+# (src/secrets/os_crypt.rs): for that file only.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
 
 [dev-dependencies]
 tempfile.workspace = true
 
-
+# What is shipped is built to be small: the whole program optimised as one unit (slow to
+# build), for size, without debug symbols. `panic = "abort"`: a panic ends the app on the spot,
+# with no unwinding, so in a release build no destructor runs after one. Nothing that has to
+# reach the disk may wait for a `Drop`.
 [profile.release]
 codegen-units = 1
 lto = true

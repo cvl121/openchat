@@ -15,8 +15,10 @@ serde_json.workspace = true
 tokio.workspace = true
 futures-util.workspace = true
 base64.workspace = true
+# PKCE: the challenge is the SHA-256 hash of the verifier
 sha2 = "0.10"
+# The operating system's random numbers, for the verifier and the state value
 getrandom = "0.4"
-# The callback request is read the way the JavaScript read it (`new URL`,
-# `searchParams`), and the authorization URL is written the same way
+# The callback's request target is read, and the authorization address written, by the rules
+# a browser follows for a URL (WHATWG): dot segments, percent-encoding, the query's form encoding
 url = "2"

@@ -1,18 +1,21 @@
 // The History dialog (every conversation: open, export, delete; import a
-// chat file) and the export of a conversation.
+// chat file) and the dialog that asks which format to export a conversation
+// in. The export itself is conversations.js's `exportConversation`.
 
-import { activateOnEnter, isCurrentConversation } from '../session.js';
-import { confirmDialog, el, modal, stripMarkdown, toast } from '../../../util.js';
+import { isCurrentConversation } from '../session.js';
+import { activateOnEnter, el } from '../../../util.js';
+import { confirmDialog, modal } from '../../../dialogs.js';
+import { conversationTitle, messagesAsText } from '../../../format.js';
+import { toast } from '../../../toast.js';
 import { currentLocale, t } from '../../../../../shared/i18n.js';
-import { deleteConversation, openConversation, refreshConversations } from '../conversations.js';
+import { deleteConversation, exportConversation, openConversation, refreshConversations } from '../conversations.js';
 import { icon } from '../../../icons.js';
 import { iconBtn } from '../../../components.js';
 import { state } from '../../../state.js';
-import { truncateChars } from '../../../../../shared/text.js';
 
 /** The History dialog: every conversation, to open, export or delete, and the import of a chat file. */
 export async function openHistory() {
-  const chats = await window.tavern.chats.list();
+  const convos = await window.tavern.chats.list();
   const content = el(
     'div',
     {},
@@ -30,10 +33,10 @@ export async function openHistory() {
     )
   );
   const list = el('div', { class: 'search-results' });
-  if (!chats.length) list.append(el('p', { style: { color: 'var(--text-dim)' } }, t('chat.noPreviousChats')));
-  for (const chatInfo of chats) {
-    const isCurrent = isCurrentConversation(chatInfo.file);
-    const open = async () => { overlay.close(); await openConversation(chatInfo.file); };
+  if (!convos.length) list.append(el('p', { style: { color: 'var(--text-dim)' } }, t('chat.noPreviousChats')));
+  for (const convo of convos) {
+    const isCurrent = isCurrentConversation(convo.file);
+    const open = async () => { overlay.close(); await openConversation(convo.file); };
     list.append(
       el(
         'div',
@@ -43,10 +46,10 @@ export async function openHistory() {
           { class: 'list-main', onclick: open },
           // The conversation's name, as the sidebar shows it; the date it
           // was started is the detail
-          el('div', { class: 'list-title' }, `${chatInfo.metadata?.title || truncateChars(stripMarkdown(chatInfo.preview ?? ''), 40) || t('sidebar.newConversation')}${isCurrent ? t('chat.currentMarker') : ''}`),
-          el('div', { class: 'list-sub' }, `${new Date(chatInfo.metadata?.create_date ?? chatInfo.mtime).toLocaleString(currentLocale())} · ${t('common.nMessages', { count: chatInfo.messageCount })}`)
+          el('div', { class: 'list-title' }, `${conversationTitle(convo)}${isCurrent ? t('chat.currentMarker') : ''}`),
+          el('div', { class: 'list-sub' }, `${new Date(convo.metadata?.create_date ?? convo.mtime).toLocaleString(currentLocale())} · ${t('common.nMessages', { count: convo.messageCount })}`)
         ),
-        iconBtn({ class: 'btn-icon', title: t('chat.exportChat'), 'aria-label': t('chat.exportChat'), label: t('label.export'), onclick: () => openExportDialog(chatInfo.file) }, icon('export')),
+        iconBtn({ class: 'btn-icon', title: t('chat.exportChat'), 'aria-label': t('chat.exportChat'), label: t('label.export'), onclick: () => openExportDialog(convo.file) }, icon('export')),
         iconBtn({
           class: 'btn-icon',
           title: t('chat.deleteChat'),
@@ -54,7 +57,7 @@ export async function openHistory() {
           label: t('label.delete'),
           onclick: async () => {
             if (!(await confirmDialog(t('chat.deleteChatConfirm')))) return;
-            if (!(await deleteConversation(chatInfo.file))) return;
+            if (!(await deleteConversation(convo.file))) return;
             overlay.close();
             toast(t('chat.chatDeleted'));
           },
@@ -66,16 +69,10 @@ export async function openHistory() {
   const overlay = modal(content, { width: 580 });
 }
 
-async function exportChat(file, format) {
-  try {
-    const saved = await window.tavern.chats.export(file, format);
-    if (saved) toast(t('chat.chatExported'), 'ok');
-  } catch (err) {
-    toast(t('common.exportFailed', { msg: err.message }), 'error');
-  }
-}
-
-/** Export the open chat from the toolbar (history modal covers older chats). */
+/**
+ * The toolbar's Export button: export the conversation on screen (the History dialog exports any
+ * other).
+ */
 export function exportCurrentChat() {
   const chat = state.currentChat;
   if (!chat) return;
@@ -95,15 +92,13 @@ function openExportDialog(file, chat = null) {
     el(
       'div',
       { class: 'modal-actions', style: { justifyContent: 'flex-start' } },
-      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(file, 'markdown'); } }, t('chat.exportMarkdown')),
-      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportChat(file, 'jsonl'); } }, t('chat.exportJSONL')),
+      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportConversation(file, 'markdown', 'chat.chatExported'); } }, t('chat.exportMarkdown')),
+      el('button', { class: 'btn btn-primary', onclick: () => { overlay.close(); exportConversation(file, 'jsonl', 'chat.chatExported'); } }, t('chat.exportJSONL')),
       chat
         ? el('button', {
             class: 'btn',
             onclick: () => {
-              window.tavern.misc.copyText(
-                chat.messages.map((m) => `${m.name}: ${m.mes}`).join('\n\n')
-              );
+              window.tavern.misc.copyText(messagesAsText(chat.messages));
               overlay.close();
               toast(t('chat.copiedToClipboard'), 'ok');
             },
@@ -114,7 +109,10 @@ function openExportDialog(file, chat = null) {
   const overlay = modal(content, { width: 420 });
 }
 
-/** Import a SillyTavern/OpenChat JSONL chat file as a conversation. */
+/**
+ * Import a chat file (.jsonl, this app's export or SillyTavern's) as a new
+ * conversation and open it. Resolves to whether one was imported.
+ */
 async function importChatFile() {
   const files = await window.tavern.dialog.openFile({
     filters: [{ name: t('chat.filterChatJSONL'), extensions: ['jsonl'] }],

@@ -1,27 +1,34 @@
-//! What a model costs: a table that ships with the app, and the public
-//! OpenRouter catalog where it could be fetched.
+//! What a model costs: [`Pricing`], and the table of prices that ships with the app.
+//!
+//! Where the price in a model list comes from depends on the provider:
+//!
+//! - OpenRouter and NanoGPT name prices in their own model lists (`catalog.rs` reads them). A
+//!   model they name no price for has none.
+//! - Anthropic, OpenAI and Gemini name none. Their models are priced from OpenRouter's public
+//!   list, used as a reference (`reference_prices.rs`); where that list could not be fetched or
+//!   does not have the model, from the table here, [`STATIC_MODEL_PRICING`], which needs no
+//!   network.
+//!
+//! The page multiplies these prices by token counts to show what a reply cost. They are list
+//! prices: an estimate, not a bill.
 
-use crate::catalog::ModelInfo;
-use crate::js::{number_value, parse_float, present, truthy};
+use crate::js_compat::number_value;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Value;
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
-use tokio::time::Instant;
 
-/// List prices in USD per million tokens.
+/// List prices in USD per million tokens. The page takes it as `{inPerM, outPerM}`.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 pub struct Pricing {
+    /// What a million tokens of prompt cost.
     #[serde(rename = "inPerM")]
     pub in_per_m: f64,
+    /// What a million tokens of reply cost.
     #[serde(rename = "outPerM")]
     pub out_per_m: f64,
 }
 
 impl Serialize for Pricing {
-    /// `{"inPerM": 5, "outPerM": 25}`: whole prices without a ".0", as the page always got them.
+    /// `{"inPerM": 5, "outPerM": 25}`: a whole price is written without a ".0".
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut out = serializer.serialize_struct("Pricing", 2)?;
         out.serialize_field("inPerM", &number_value(self.in_per_m))?;
@@ -34,11 +41,11 @@ const fn price(in_per_m: f64, out_per_m: f64) -> Pricing {
     Pricing { in_per_m, out_per_m }
 }
 
-/// Reference list prices in USD per million tokens, used for providers whose
-/// model-list API doesn't report pricing (only OpenRouter does). Matched by
-/// exact model id first, then longest key prefix, so dated ids like
-/// "claude-sonnet-4-6-20251114" or preview suffixes still resolve. Approximate
-/// list prices as of early 2026; cost estimates are heuristics, not billing.
+/// List prices in USD per million tokens, per provider, for the providers whose model list
+/// names no prices (Anthropic, OpenAI, Gemini). Matched by exact model id first, then longest
+/// key prefix, so dated ids like "claude-sonnet-4-6-20251114" or preview suffixes still
+/// resolve ([`lookup_model_pricing`]). Approximate list prices as of early 2026; cost estimates
+/// are heuristics, not billing.
 pub const STATIC_MODEL_PRICING: &[(&str, &[(&str, Pricing)])] = &[
     (
         "claude",
@@ -94,7 +101,8 @@ pub const STATIC_MODEL_PRICING: &[(&str, &[(&str, Pricing)])] = &[
     ),
 ];
 
-/// Reference pricing for a model, or `None` when unknown. Exact id, then longest prefix.
+/// The price of a model in [`STATIC_MODEL_PRICING`], or `None` when the table has none for it.
+/// Exact id, then longest prefix.
 pub fn lookup_model_pricing(provider: &str, model_id: &str) -> Option<Pricing> {
     let (_, table) = STATIC_MODEL_PRICING.iter().find(|(id, _)| *id == provider)?;
     if model_id.is_empty() {
@@ -110,151 +118,4 @@ pub fn lookup_model_pricing(provider: &str, model_id: &str) -> Option<Pricing> {
         }
     }
     best.map(|(_, pricing)| *pricing)
-}
-
-// --- Live reference pricing from the public OpenRouter catalog --------------
-// OpenRouter's /models endpoint is public (no key) and lists most major
-// models with pass-through prices that track the providers' own list prices.
-// Its "vendor/slug" ids are mapped onto the native providers so direct API
-// users get current prices; the static table above is the offline fallback.
-// Refreshed lazily when a model list is fetched, never on a timer.
-
-const OPENROUTER_VENDOR_TO_PROVIDER: &[(&str, &str)] = &[("openai", "openai"), ("anthropic", "claude"), ("google", "gemini")];
-
-/// The providers whose prices the OpenRouter catalog can stand in for.
-pub(crate) fn is_live_priced(provider: &str) -> bool {
-    OPENROUTER_VENDOR_TO_PROVIDER.iter().any(|(_, native)| *native == provider)
-}
-
-/// "claude-opus-4.8", "claude-opus-4-8", and dated snapshots share one key.
-fn normalize_model_id(id: &str) -> String {
-    let id = id.to_lowercase().replace('.', "-");
-    let bytes = id.as_bytes();
-    // A trailing "-" and eight digits: the date of a snapshot
-    let dated = bytes.len() >= 9 && bytes[bytes.len() - 9] == b'-' && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit);
-    if dated { id[..id.len() - 9].to_owned() } else { id }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct LiveEntry {
-    pricing: Pricing,
-    context: Value,
-    variant: bool,
-}
-
-/// "provider|normalized id" → price and context window, out of an OpenRouter model list.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct LivePricingIndex {
-    entries: HashMap<String, LiveEntry>,
-}
-
-impl LivePricingIndex {
-    /// Whether the index has this "provider|normalized id" key.
-    pub fn contains_key(&self, key: &str) -> bool {
-        self.entries.contains_key(key)
-    }
-
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    fn get(&self, provider: &str, model_id: &str) -> Option<&LiveEntry> {
-        if model_id.is_empty() {
-            return None;
-        }
-        self.entries.get(&format!("{provider}|{}", normalize_model_id(model_id)))
-    }
-}
-
-/// Build the index from an OpenRouter model list. The context window rides
-/// along: OpenAI's own model list reports none, and without one the app falls
-/// back to its small manual context size for models that take hundreds of
-/// thousands of tokens.
-pub fn build_live_pricing_index(or_models: &[ModelInfo]) -> LivePricingIndex {
-    let mut index = LivePricingIndex::default();
-    for model in or_models {
-        let Some(pricing) = model.pricing else { continue };
-        let Some((vendor, slug)) = model.id.split_once('/') else { continue };
-        let Some((_, provider)) = OPENROUTER_VENDOR_TO_PROVIDER.iter().find(|(id, _)| *id == vendor) else { continue };
-        if slug.is_empty() {
-            continue;
-        }
-        // Variants (":free", ":extended") only fill gaps; the base listing wins
-        let variant = slug.contains(':');
-        let base = slug.split(':').next().unwrap_or(slug);
-        let key = format!("{provider}|{}", normalize_model_id(base));
-        if index.entries.get(&key).is_none_or(|existing| existing.variant && !variant) {
-            index.entries.insert(key, LiveEntry { pricing, context: model.context.clone(), variant });
-        }
-    }
-    index
-}
-
-/// Pricing for a native provider/model from a live index, or `None`.
-pub fn lookup_live_pricing(index: Option<&LivePricingIndex>, provider: &str, model_id: &str) -> Option<Pricing> {
-    Some(index?.get(provider, model_id)?.pricing)
-}
-
-/// Context window for a native provider/model from a live index, or `None`.
-pub fn lookup_live_context(index: Option<&LivePricingIndex>, provider: &str, model_id: &str) -> Option<Value> {
-    present(Some(&index?.get(provider, model_id)?.context)).cloned()
-}
-
-/// A catalog's own price object ({prompt, completion}, as numbers or as
-/// text), times `scale`, or `None` where it names no usable price.
-pub(crate) fn parse_catalog_pricing(pricing: Option<&Value>, scale: f64) -> Option<Pricing> {
-    let pricing = pricing.filter(|pricing| truthy(Some(pricing)))?;
-    let raw = |key: &str| match present(pricing.get(key)) {
-        None => 0.0,
-        Some(Value::String(text)) if text.is_empty() => 0.0,
-        Some(value) => parse_float(value),
-    };
-    let (raw_in, raw_out) = (raw("prompt"), raw("completion"));
-    // Variable-priced router models (e.g. openrouter/auto) send "-1" sentinels
-    if !raw_in.is_finite() || !raw_out.is_finite() || raw_in < 0.0 || raw_out < 0.0 {
-        return None;
-    }
-    Some(Pricing { in_per_m: raw_in * scale, out_per_m: raw_out * scale })
-}
-
-pub(crate) const LIVE_PRICING_TTL: Duration = Duration::from_secs(6 * 60 * 60);
-pub(crate) const LIVE_PRICING_RETRY: Duration = Duration::from_secs(10 * 60);
-
-/// When the catalog was last fetched, and when fetching it last failed.
-#[derive(Default)]
-pub(crate) struct LiveClock {
-    pub fetched_at: Option<Instant>,
-    pub failed_at: Option<Instant>,
-}
-
-/// The live catalog one `Llm` keeps (the JavaScript kept it for the whole module).
-#[derive(Default)]
-pub(crate) struct LiveCatalog {
-    index: RwLock<Option<Arc<LivePricingIndex>>>,
-    /// Held for as long as a download runs: a caller that arrives meanwhile
-    /// waits here for that same download.
-    pub clock: tokio::sync::Mutex<LiveClock>,
-}
-
-impl LiveCatalog {
-    pub fn index(&self) -> Option<Arc<LivePricingIndex>> {
-        self.index.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
-    }
-
-    pub fn set_index(&self, index: LivePricingIndex) {
-        *self.index.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(index));
-    }
-
-    pub fn context(&self, provider: &str, model_id: &str) -> Option<Value> {
-        lookup_live_context(self.index().as_deref(), provider, model_id)
-    }
-
-    /// The live price where the catalog has one, the table's otherwise.
-    pub fn pricing(&self, provider: &str, model_id: &str) -> Option<Pricing> {
-        lookup_live_pricing(self.index().as_deref(), provider, model_id).or_else(|| lookup_model_pricing(provider, model_id))
-    }
 }

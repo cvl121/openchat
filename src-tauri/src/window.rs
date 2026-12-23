@@ -1,15 +1,52 @@
-//! The app's one window: how it is made, what it may load, and what happens
-//! when the user closes it.
+//! The app's one window: how it is made, what it may load, its zoom, and what happens when the
+//! user closes it.
+//!
+//! The window is made here in code ([`create_window`]), not declared in `tauri.conf.json`
+//! (whose `app.windows` list is empty for that reason): it has to be made again when the user
+//! comes back to an app whose window is closed (macOS), and it is made hidden and shown once
+//! its background has the page's colour.
+//!
+//! # Closing: the page is asked first
+//!
+//! The page saves a changed setting a moment after the change, not at once. So before the
+//! window closes or the app quits, the page gets the chance to write what is still waiting.
+//! The exchange, in full:
+//!
+//! 1. The user closes the window (`CloseRequested`, below), or quits (the menu's Quit, which
+//!    is `crate::quit`). Either way [`flush_page`] runs.
+//! 2. [`flush_page`] puts the sending end of a one-shot channel in `AppState::page_flushed`
+//!    and emits the event `app:beforeClose` to the window.
+//! 3. The page writes what it has pending and calls the command `app_ready_to_close`
+//!    (`commands/app.rs`), which fires that sender.
+//! 4. [`flush_page`] returns when the sender fires, or after [`CLOSE_FLUSH`] whichever comes
+//!    first: a page that is stuck or gone must never keep the window open. The window is then
+//!    destroyed, or the app exits.
+//!
+//! This covers the page's pending settings only. Writes to conversation files that are under
+//! way on the Rust side are waited for separately, when the app exits (`lib.rs`, `shutdown`).
+//! An exit that does not come through here (the system shutting down) gets no such exchange;
+//! the page also writes what is pending whenever the window loses focus.
 
+use crate::events;
 use crate::state::AppState;
-use openchat_core::APP_NAME;
+use openchat_core::data_folder::write_file_atomic;
+use openchat_core::{APP_NAME, DataFolder};
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
+/// The window's label, by which Tauri finds it. `capabilities/main.json` names the same label
+/// under `windows`: what the page may ask of Tauri is granted to this window and no other.
 pub const MAIN: &str = "main";
 
 /// How long the page gets to write what it has pending before the window closes anyway.
 const CLOSE_FLUSH: Duration = Duration::from_millis(1500);
+
+/// The smallest zoom the menu goes down to, and the smallest a saved zoom may be.
+const ZOOM_MIN: f64 = 0.5;
+
+/// The largest zoom the menu goes up to, and the largest a saved zoom may be.
+const ZOOM_MAX: f64 = 3.0;
 
 /// The app's window (none on macOS with every window closed).
 pub fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
@@ -36,6 +73,8 @@ pub fn show_or_create(app: &AppHandle) {
     }
 }
 
+/// The theme a value of the `theme` setting stands for: `Some` for "light" and "dark", `None`
+/// (follow the system) for anything else.
 fn theme_for(setting: Option<&str>) -> Option<Theme> {
     match setting {
         Some("light") => Some(Theme::Light),
@@ -48,12 +87,14 @@ fn theme_for(setting: Option<&str>) -> Option<Theme> {
 /// anything else: the system's). The page's stylesheet follows that
 /// preference until its script has loaded the settings, so a light-theme user
 /// gets no dark window at launch, and native menus and dialogs match the app.
+/// The setting is also remembered in `AppState::theme`, for a window made later.
 pub fn apply_theme(app: &AppHandle, setting: Option<&str>) {
     *app.state::<AppState>().theme.lock().unwrap() = setting.map(str::to_owned);
     app.set_theme(theme_for(setting));
 }
 
-/// Only the app's own page: tauri://localhost (http://tauri.localhost on Windows).
+/// Whether `url` is the app's own page: `tauri://localhost` (`http://tauri.localhost` on
+/// Windows). The window loads nothing else.
 fn is_app_page(url: &tauri::Url) -> bool {
     match url.scheme() {
         "tauri" => url.host_str() == Some("localhost"),
@@ -62,6 +103,13 @@ fn is_app_page(url: &tauri::Url) -> bool {
     }
 }
 
+/// Make the window and show it. The page it loads is `renderer/index.html` of the folder
+/// `tauri.conf.json` names as `frontendDist` (`src/`), which is compiled into the program.
+///
+/// What is decided here: the window refuses to navigate anywhere but to the app's own page;
+/// files dropped on it reach the page as ordinary drop events; it appears only once its
+/// background is the page's, at the saved zoom; and closing it goes through the exchange
+/// described at the top of this file.
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let state = app.state::<AppState>();
     let theme = theme_for(state.theme.lock().unwrap().as_deref());
@@ -80,7 +128,7 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true)
-        // Where the Electron versions had them: centred in the 38px title strip
+        // Centred in the page's 38px title strip (styles.css #titlebar, windowChrome.js)
         .traffic_light_position(tauri::LogicalPosition::new(12.0, 20.5));
     #[cfg(feature = "e2e")]
     let builder = builder.initialization_script(crate::e2e::PAGE_SCRIPT);
@@ -121,16 +169,67 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 /// Ask the page to write what it has pending (a settings change waiting on
-/// its timer) and wait for it to say it has, for a bounded time. Nothing to
-/// wait for where there is no window.
+/// its timer) and wait for it to say it has, for a bounded time ([`CLOSE_FLUSH`]). Nothing to
+/// wait for where there is no window. Steps 2 to 4 of the exchange described at the top of
+/// this file.
 pub async fn flush_page(app: &AppHandle) {
     let Some(window) = main_window(app) else { return };
     let (done, wait) = tokio::sync::oneshot::channel();
     *app.state::<AppState>().page_flushed.lock().unwrap() = Some(done);
-    if window.emit("app:beforeClose", ()).is_ok() {
+    if window.emit(events::APP_BEFORE_CLOSE, ()).is_ok() {
         let _ = tokio::time::timeout(CLOSE_FLUSH, wait).await;
     }
     app.state::<AppState>().page_flushed.lock().unwrap().take();
+}
+
+// ------------------------------------------------------------------------ zoom
+
+// The zoom is the webview's own (the whole page scales). It is changed from the View menu
+// (`menu.rs`), kept in `AppState::zoom` while the app runs, and written to `user/window.json`
+// so that the next launch starts with it.
+
+/// The file the zoom is remembered in: `user/window.json`, as `{"zoom":1.1}`.
+fn zoom_file(data: &DataFolder) -> PathBuf {
+    data.user_dir().join("window.json")
+}
+
+/// The zoom the last run left, if the file holds one within the bounds.
+fn read_zoom(data: &DataFolder) -> Option<f64> {
+    let text = std::fs::read_to_string(zoom_file(data)).ok()?;
+    let zoom = serde_json::from_str::<serde_json::Value>(&text).ok()?.get("zoom")?.as_f64()?;
+    (ZOOM_MIN..=ZOOM_MAX).contains(&zoom).then_some(zoom)
+}
+
+/// The zoom to start with: what the last run left, or 1 (no zoom) where nothing usable is
+/// stored.
+pub fn saved_zoom(data: &DataFolder) -> f64 {
+    read_zoom(data).unwrap_or(1.0)
+}
+
+/// Remember the zoom for the next launch (user/window.json). A failure is logged and
+/// otherwise ignored: the zoom still applies to the window that is open.
+fn save_zoom(data: &DataFolder, zoom: f64) {
+    let file = zoom_file(data);
+    let written = std::fs::create_dir_all(data.user_dir())
+        .and_then(|()| write_file_atomic(&file, serde_json::json!({ "zoom": zoom }).to_string().as_bytes()));
+    if let Err(err) = written {
+        eprintln!("[window] could not save the zoom: {err}");
+    }
+}
+
+/// Change the zoom: `change` is given the current factor and returns the new one, which is
+/// kept within the bounds, applied to the window if there is one, and remembered.
+pub fn change_zoom(app: &AppHandle, change: impl Fn(f64) -> f64) {
+    let state = app.state::<AppState>();
+    let factor = {
+        let mut zoom = state.zoom.lock().unwrap();
+        *zoom = change(*zoom).clamp(ZOOM_MIN, ZOOM_MAX);
+        *zoom
+    };
+    if let Some(window) = main_window(app) {
+        let _ = window.set_zoom(factor);
+    }
+    save_zoom(&state.data, factor);
 }
 
 #[cfg(test)]
@@ -163,5 +262,16 @@ mod tests {
         assert_eq!(theme_for(Some("dark")), Some(Theme::Dark));
         assert_eq!(theme_for(Some("system")), None);
         assert_eq!(theme_for(None), None);
+    }
+
+    #[test]
+    fn zoom_is_remembered_within_bounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataFolder::new(dir.path());
+        assert_eq!(saved_zoom(&data), 1.0);
+        save_zoom(&data, 1.21);
+        assert_eq!(saved_zoom(&data), 1.21);
+        std::fs::write(zoom_file(&data), r#"{"zoom": 40}"#).unwrap();
+        assert_eq!(saved_zoom(&data), 1.0);
     }
 }

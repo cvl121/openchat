@@ -1,3 +1,7 @@
+// src/shared/whatsnew.js: that the release notes are well formed and the
+// newest entry is for the version in package.json (a release without notes
+// fails here), and which entries the What's New dialog shows after an update.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

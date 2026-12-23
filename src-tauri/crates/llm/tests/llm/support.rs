@@ -1,14 +1,22 @@
-//! The stand-in provider and the small helpers the tests share.
+//! The stand-in for the providers, and the small helpers the tests share.
+//!
+//! Nothing here opens a socket. A [`Server`] is an `Llm` whose `Fetch` is a closure: the closure
+//! sees every request the crate would have sent and answers it. [`every_provider`] is the
+//! stand-in most tests use; a test about one particular answer builds its own with
+//! [`Server::answering`].
 
 use bytes::Bytes;
-use openchat_core::http::{FetchError, Request, Response, fetch_fn};
+use openchat_core::http::testing::fetch_fn;
+use openchat_core::http::{FetchError, Request, Response};
 use openchat_core::reply::TextCallback;
 use openchat_core::{CancellationToken, ReplyCallbacks};
 use openchat_llm::{Llm, LlmError};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-pub const BASE: &str = "http://mock.test";
+/// The endpoint the tests' config points every provider at.
+pub const BASE: &str = "http://provider.test";
+/// The first bytes of a PNG file: enough for an archive entry to count as a picture.
 pub const PNG: [u8; 16] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52];
 
 /// One request the stand-in received.
@@ -22,23 +30,26 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// Where the request went.
     pub fn url(&self) -> &str {
         &self.request.url
     }
 
+    /// The value of a header of the request, whatever the case of its name.
     pub fn header(&self, name: &str) -> Option<&str> {
         self.request.header_value(name)
     }
 }
 
-/// An `Llm` whose every request is answered by a closure, with a record of
-/// what was asked.
+/// Stands in for the providers' servers: an `Llm` whose every request is answered by a
+/// closure, with a record of what was asked.
 pub struct Server {
     pub llm: Arc<Llm>,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 impl Server {
+    /// A stand-in whose `handler` answers each request or fails it as the network would.
     pub fn new(handler: impl Fn(&Seen) -> Result<Response, FetchError> + Send + Sync + 'static) -> Self {
         let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
         let record = seen.clone();
@@ -53,32 +64,37 @@ impl Server {
         Self { llm: Arc::new(Llm::new(fetch)), seen }
     }
 
-    /// The stand-in for an `http.createServer` that answers everything alike.
+    /// A stand-in whose `handler` answers every request: the network itself never fails.
     pub fn answering(handler: impl Fn(&Seen) -> Response + Send + Sync + 'static) -> Self {
         Self::new(move |seen| Ok(handler(seen)))
     }
 
+    /// The request made last.
     pub fn last(&self) -> Seen {
         self.seen.lock().unwrap().last().cloned().expect("a request was made")
     }
 
+    /// Every request made so far, in order.
     pub fn all(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 
+    /// How many requests were made so far.
     pub fn requests(&self) -> usize {
         self.seen.lock().unwrap().len()
     }
 
+    /// Forgets the requests made so far: the count starts over.
     pub fn forget(&self) {
         self.seen.lock().unwrap().clear();
     }
 
-    /// `sendMessage(messages, config, null)`.
+    /// Asks for a reply, with no callbacks and no way to stop it.
     pub async fn send(&self, messages: Value, config: Value) -> Result<String, LlmError> {
         self.send_to(messages, config, &ReplyCallbacks::default()).await
     }
 
+    /// Asks for a reply that is delivered to `callbacks`.
     pub async fn send_to(&self, messages: Value, config: Value, callbacks: &ReplyCallbacks) -> Result<String, LlmError> {
         self.llm.send_message(messages.as_array().expect("a list of messages"), &config, callbacks, &CancellationToken::new()).await
     }
@@ -99,7 +115,8 @@ fn merge(target: &mut Value, extra: Value) {
     }
 }
 
-/// The config the JavaScript tests start from, with `overrides` on top.
+/// The config the tests start from (OpenRouter at [`BASE`], streaming, every sampler at its
+/// neutral value), with `overrides` on top.
 pub fn config(overrides: Value) -> Value {
     let mut config = json!({
         "provider": "openrouter",
@@ -125,12 +142,13 @@ pub fn config(overrides: Value) -> Value {
     config
 }
 
-/// `config.params.x = …`.
+/// `config` with `params` put over its `params`.
 pub fn with_params(mut config: Value, params: Value) -> Value {
     merge(&mut config["params"], params);
     config
 }
 
+/// A conversation of one user message.
 pub fn user(text: &str) -> Value {
     json!([{ "role": "user", "content": text }])
 }
@@ -142,6 +160,7 @@ pub fn sse(payloads: &[Value]) -> Vec<String> {
     pieces
 }
 
+/// A 200 that streams `payloads` as events and ends with "[DONE]".
 pub fn event_stream(payloads: &[Value]) -> Response {
     Response::chunks(200, sse(payloads)).with_header("content-type", "text/event-stream")
 }
@@ -167,6 +186,7 @@ pub struct Heard {
 }
 
 impl Heard {
+    /// Callbacks that record what they are called with here.
     pub fn callbacks(&self) -> ReplyCallbacks {
         let text = |into: &Arc<Mutex<Vec<String>>>| -> Option<TextCallback> {
             let into = into.clone();
@@ -182,14 +202,17 @@ impl Heard {
         }
     }
 
+    /// The pieces of text, in the order they arrived.
     pub fn chunks(&self) -> Vec<String> {
         self.chunks.lock().unwrap().clone()
     }
 
+    /// The pieces of reasoning, in the order they arrived.
     pub fn reasoning(&self) -> Vec<String> {
         self.reasoning.lock().unwrap().clone()
     }
 
+    /// The pictures (data URLs), in the order they arrived.
     pub fn images(&self) -> Vec<String> {
         self.images.lock().unwrap().clone()
     }
@@ -201,6 +224,7 @@ impl Heard {
         all.first().cloned()
     }
 
+    /// The usage, if any was reported (it is reported once at most).
     pub fn usage(&self) -> Option<Value> {
         let all = self.usage.lock().unwrap();
         assert!(all.len() <= 1, "usage was reported {} times", all.len());
@@ -208,8 +232,18 @@ impl Heard {
     }
 }
 
-/// The stand-in every provider is behind: `startMockServer` of the JavaScript tests.
-pub fn start_mock_server() -> Server {
+/// The stand-in that answers as each provider does, told apart by the path of the request:
+///
+/// - `/chat/completions` (OpenRouter, NanoGPT, OpenAI): "Hello from the provider!" in four
+///   streamed pieces with usage on a last event, or "Hello complete" in one piece. Three model
+///   ids answer differently: "error-model" with a 401, "image-model" with a streamed picture,
+///   "reasoning-model" with thinking ahead of the text.
+/// - `/messages` (Claude): "Claude says hi", in one piece, with cache tokens in its usage.
+/// - `:generateContent` (Gemini): "Gemini says hi", in one piece.
+/// - `/ai/generate-image` (NovelAI): a zip of one PNG, or a 400 for the model "bogus-model".
+/// - `/user/subscription` (NovelAI): the balance, or a 401 for any key but "test-key".
+/// - anything else: a 404.
+pub fn every_provider() -> Server {
     Server::answering(|seen| {
         let json = &seen.body;
         let url = seen.url();
@@ -229,7 +263,7 @@ pub fn start_mock_server() -> Server {
                 return event_stream(&[json!({ "choices": [{ "delta": delta, "finish_reason": "stop" }] })]);
             }
             if json["model"] == "reasoning-model" {
-                // GLM/R1-style: thinking streams before any content; legacy
+                // GLM/R1-style: thinking streams before any content; the plain
                 // `reasoning` string and structured `reasoning_details` both occur
                 return event_stream(&[
                     json!({ "choices": [{ "delta": { "reasoning": "hmm, " } }] }),
@@ -241,7 +275,7 @@ pub fn start_mock_server() -> Server {
             // (OpenRouter shape: exact cost + cached-token details)
             let usage =
                 json!({ "prompt_tokens": 12, "completion_tokens": 4, "cost": 0.00042, "prompt_tokens_details": { "cached_tokens": 8 } });
-            event_stream(&[delta("Hello"), delta(" from"), delta(" the"), delta(" tavern!"), json!({ "choices": [], "usage": usage })])
+            event_stream(&[delta("Hello"), delta(" from"), delta(" the"), delta(" provider!"), json!({ "choices": [], "usage": usage })])
         } else if url.ends_with("/messages") {
             // Anthropic Messages API (non-streaming)
             Response::json(

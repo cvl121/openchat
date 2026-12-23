@@ -45,7 +45,9 @@ export const CLI_AGENTS = {
   },
 };
 
+/** The ids of the agents, in the table's order. */
 export const cliAgentIds = () => Object.keys(CLI_AGENTS);
+/** Whether `id` names a command-line agent (and not a provider reached over an API). */
 export const isCliAgent = (id) => typeof id === 'string' && Object.hasOwn(CLI_AGENTS, id);
 
 /**

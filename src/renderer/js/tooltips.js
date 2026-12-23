@@ -6,10 +6,12 @@
 // module shows it instead: any element with a `title` gets the same small
 // label, after a short rest of the pointer or on keyboard focus.
 //
-// Nothing else in the app needs to know: write `title` as before. When the
+// Nothing else in the app needs to know: a control is given a `title`. When the
 // pointer first reaches an element its title moves to `data-tip` (so the
 // system's own tooltip does not appear as well) and, where the element had no
 // accessible name, to `aria-label`.
+
+import { uiZoom } from './util.js';
 
 /** Rest of the pointer before the label shows, and the window in which moving to a neighbour shows its label at once. */
 const SHOW_DELAY_MS = 450;
@@ -79,9 +81,9 @@ export function initTooltips() {
     tip.style.left = '0px';
     tip.style.top = '0px';
     tip.hidden = false;
-    // The UI scale is a zoom on <body>: rectangles come back in window pixels,
-    // positions set inside the body are multiplied by the zoom
-    const zoom = Number(document.body.style.zoom) || 1;
+    // Rectangles come back in window pixels; positions set inside the zoomed
+    // body are multiplied by the zoom (see uiZoom)
+    const zoom = uiZoom();
     const rect = element.getBoundingClientRect();
     const own = tip.getBoundingClientRect();
     const { left, top } = placeTooltip(rect, own, { width: window.innerWidth, height: window.innerHeight });

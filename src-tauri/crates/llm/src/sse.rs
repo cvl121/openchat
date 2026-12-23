@@ -1,25 +1,34 @@
 //! Server-sent events: the "data: ..." payloads of a streamed response.
+//!
+//! Every provider that streams a reply streams it in this format: lines of text, an event's
+//! payload on its `data:` lines, a blank line after each event. [`sse_events`] turns the bytes
+//! of a response body into the payloads, one at a time, whatever pieces the network cut the
+//! body into. It knows nothing of what a payload holds: `send.rs` parses each as JSON and
+//! `extract.rs` reads it.
+//!
+//! A body is never buffered whole. What is kept is one line, and that is bounded
+//! ([`SseOptions::max_line_chars`]): a server that never ends a line cannot fill the memory.
 
 use crate::error::LlmError;
-use crate::js::trim;
 use futures_util::StreamExt;
 use openchat_core::http::BodyStream;
+use openchat_core::js_compat::js_trim;
 
-/// Longest single SSE line accepted before the stream is treated as broken.
-/// Counted in characters (the JavaScript counted UTF-16 units, so a character
-/// outside the basic plane counted twice there).
-pub const MAX_SSE_LINE_CHARS: usize = 4 * 1024 * 1024;
-/// Image models stream a whole base64 picture as one `data:` line, several
-/// MB for a 2K PNG, so image requests get a far higher ceiling.
-pub const MAX_SSE_IMAGE_LINE_CHARS: usize = 64 * 1024 * 1024;
+/// Longest single SSE line accepted before the stream is treated as broken, in characters.
+pub(crate) const MAX_SSE_LINE_CHARS: usize = 4 * 1024 * 1024;
+/// Image models stream a whole base64 picture as one `data:` line, several MB for a 2K PNG, so
+/// image requests get a far higher ceiling.
+pub(crate) const MAX_SSE_IMAGE_LINE_CHARS: usize = 64 * 1024 * 1024;
 
 /// How `sse_events` reads a body.
 pub struct SseOptions {
-    /// Called for every piece read off the socket, whether or not it
-    /// completes an event: keep-alive comments and the middle of a long line
-    /// are proof the connection is alive, which is what a stall guard needs
-    /// to know.
+    /// Called for every piece read off the socket, whether or not it completes an event:
+    /// keep-alive comments and the middle of a long line are proof the connection is alive,
+    /// which is what a stall guard needs to know.
     pub on_activity: Option<Box<dyn FnMut() + Send>>,
+    /// The most characters one line, and the `data:` lines of one event together, may have
+    /// before the stream is given up on with an error that is never retried. The default is
+    /// 4 MB of characters; a request for images gets 64 MB.
     pub max_line_chars: usize,
 }
 
@@ -29,9 +38,9 @@ impl Default for SseOptions {
     }
 }
 
-/// UTF-8 that arrives in pieces: a character cut in two by the network waits
-/// for its other half (`TextDecoder` with `stream: true`). Bytes that are not
-/// UTF-8 become U+FFFD, and a byte order mark at the very start is dropped.
+/// UTF-8 that arrives in pieces: a character cut in two by the network waits for its other
+/// half. Bytes that are not UTF-8 become U+FFFD, and a byte order mark at the very start is
+/// dropped.
 #[derive(Default)]
 struct Utf8Stream {
     carry: Vec<u8>,
@@ -100,7 +109,7 @@ impl EventData {
         if self.lines.is_empty() {
             return None;
         }
-        let data = trim(&self.lines.join("\n")).to_owned();
+        let data = js_trim(&self.lines.join("\n")).to_owned();
         self.lines.clear();
         self.chars = 0;
         (!data.is_empty()).then_some(data)
@@ -124,18 +133,20 @@ impl EventData {
     }
 }
 
-/// Asking again would only stream the same line, so this is never retried.
+/// The error for a line or an event past the limit. Asking again would only stream the same
+/// line, so this is never retried.
 fn too_long(message: String) -> LlmError {
     LlmError::new(message).with_retryable(Some(false))
 }
 
+/// How far the reading of a body is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     /// Pieces of the body are still coming.
     Reading,
     /// The body has ended; what is left of it is in `text`.
     Ending,
-    /// "[DONE]", the end of the body, or an error: nothing more comes out.
+    /// `[DONE]`, the end of the body, or an error: nothing more comes out.
     Done,
 }
 
@@ -189,7 +200,7 @@ impl SseParser {
     }
 
     /// One line's worth of work: what `handle_line` made of it, with the
-    /// "[DONE]" sentinel and an error both ending the stream.
+    /// `[DONE]` sentinel and an error both ending the stream.
     fn settle(&mut self, handled: Result<Option<String>, LlmError>) -> Result<Option<String>, LlmError> {
         match handled {
             Ok(Some(data)) if data == "[DONE]" => {
@@ -204,8 +215,8 @@ impl SseParser {
         }
     }
 
-    /// The next event in what was fed, or `None` when more of the body is needed
-    /// (or, once `is_done`, when there is nothing more).
+    /// The next event in what was fed, or `None` when more of the body is needed (or, once
+    /// `is_done`, when there is nothing more).
     fn next_event(&mut self) -> Result<Option<String>, LlmError> {
         while self.phase == Phase::Reading {
             let Some(newline) = self.text[self.at..].find('\n') else { break };
@@ -270,18 +281,19 @@ pub struct SseEvents {
     on_activity: Option<Box<dyn FnMut() + Send>>,
 }
 
-/// The "data: ..." payloads of a response body, one per call of `next`. Per
-/// the SSE spec an event's data may span several `data:` lines, joined with
-/// '\n' and dispatched at the blank line: parsing each line on its own would
-/// split a multi-line JSON payload into unparseable fragments. The stream
-/// ends at "[DONE]" or with the body. A body of `None` has no events.
+/// The "data: ..." payloads of a response body, one per call of [`SseEvents::next`]. Per the
+/// SSE spec an event's data may span several `data:` lines, joined with '\n' and dispatched at
+/// the blank line: parsing each line on its own would split a multi-line JSON payload into
+/// unparseable fragments. The stream ends at `[DONE]` or with the body. A body of `None` has no
+/// events.
 pub fn sse_events(body: Option<BodyStream>, options: SseOptions) -> SseEvents {
     SseEvents { body, parser: SseParser::new(options.max_line_chars), on_activity: options.on_activity }
 }
 
 impl SseEvents {
-    /// The next event's payload; `None` once the stream has ended. After an
-    /// error nothing more comes.
+    /// The next event's payload; `None` once the stream has ended. Fails when the body breaks
+    /// off (the transport's error) or a line passes the limit; after an error nothing more
+    /// comes.
     pub async fn next(&mut self) -> Option<Result<String, LlmError>> {
         loop {
             match self.parser.next_event() {
@@ -344,7 +356,7 @@ mod tests {
     }
 
     #[test]
-    fn broken_bytes_and_a_byte_order_mark() {
+    fn broken_bytes_become_the_replacement_character_and_a_leading_byte_order_mark_is_dropped() {
         let mut decoder = Utf8Stream::default();
         assert_eq!(decoder.decode(b"\xef\xbb\xbfda"), "da");
         assert_eq!(decoder.decode(b"ta\xff:\xe6\x97"), "ta\u{fffd}:");
@@ -355,14 +367,17 @@ mod tests {
     }
 
     #[test]
-    fn line_endings_comments_and_the_end_of_the_body() {
+    fn comments_and_other_fields_are_skipped_data_lines_are_joined_and_done_ends_the_stream() {
         let mut parser = SseParser::new(MAX_SSE_LINE_CHARS);
         parser.feed(b": keep-alive\r\n\r\nevent: x\r\ndata:one\r\n\r\ndata:  two \ndata: three\n\ndata: [DONE]\n\ndata: never\n\n");
         assert_eq!(all(&mut parser), ["one", "two \nthree"]);
         assert!(parser.is_done());
         parser.finish();
         assert_eq!(all(&mut parser), Vec::<String>::new());
+    }
 
+    #[test]
+    fn a_body_that_ends_without_a_blank_line_still_gives_its_last_event() {
         // No blank line after the last event, and none before "[DONE]" at the very end
         let mut parser = SseParser::new(MAX_SSE_LINE_CHARS);
         parser.feed(b"data: a\n\ndata: b");

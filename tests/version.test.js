@@ -1,3 +1,7 @@
+// src/shared/version.js: comparing version strings. The Rust side has the same
+// function (src-tauri/crates/core/src/version.rs) with tests of the same
+// rules: a rule that changes here changes there.
+
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { compareVersions } from '../src/shared/version.js';

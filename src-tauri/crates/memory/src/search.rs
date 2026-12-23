@@ -1,150 +1,57 @@
 //! Search: the passages that bear on a question.
+//!
+//! [`search`] runs in four phases, each a function below:
+//!
+//! 1. [`term_weights`]: how much each word of the question tells, from how rare it is in the
+//!    index, and how much of the question a passage has to cover to count.
+//! 2. [`candidates`]: the passages the full-text index ranks best for any of the words.
+//! 3. [`coverage`]: how much of the question each candidate covers.
+//! 4. [`assemble`]: the candidates that cover enough, in rank order, as `Hit`s; a few per
+//!    source, each conversation hit with the other half of its exchange, and none from a file
+//!    that has changed since it was indexed.
+//!
+//! The ranking is BM25 as SQLite computes it; this module only decides which of the ranked
+//! passages are about the question at all. The numbers in phases 1 and 3 are sums of
+//! logarithms compared against thresholds, so the order in which terms are added up is part
+//! of the result: keep it when changing anything here.
 
-use crate::database::{Outcome, Source, forget, passage_text, source_row};
-use crate::indexing::source_is_current;
-use crate::text::{match_phrase, query_terms, truthy};
+use crate::chat_file::Role;
+use crate::database::{
+    Candidate, Carried, HoldersAmong, OwnText, candidates as ranked_candidates, count_passages_in, count_passages_with, forget,
+    passage_text, source_row,
+};
+use crate::error::IndexResult;
+use crate::files::source_is_current;
+use crate::hit::{Context, Hit};
+use crate::kind::Kind;
+use crate::options::SearchOptions;
+use crate::text::{match_phrase, query_terms};
 use openchat_core::DataFolder;
 use openchat_core::text::truncate_chars;
-use rusqlite::types::Value as Sql;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
-use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
+use rusqlite::Connection;
 use std::collections::HashMap;
 
-const CANDIDATES: i64 = 60; // ranked rows looked at before the relevance gate
-const PER_SOURCE: usize = 2; // passages one conversation or document may contribute
-const CONTEXT_CHARS: usize = 400; // of the reply shown with a question that was hit
-
-/// Messages of one conversation to leave out, from index `from_seq` on: the
-/// ones the prompt already carries.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Exclude {
-    pub file: String,
-    pub from_seq: i64,
-}
-
-/// What to search for, and where.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SearchOptions {
-    pub query: String,
-    /// Search the conversations.
-    pub conversations: bool,
-    /// Search the document library.
-    pub documents: bool,
-    pub exclude: Option<Exclude>,
-    /// The most passages to return.
-    pub limit: usize,
-}
-
-impl Default for SearchOptions {
-    fn default() -> Self {
-        Self { query: String::new(), conversations: true, documents: true, exclude: None, limit: 6 }
-    }
-}
-
-/// A number the way JavaScript would read the value where it expects one.
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse().ok(),
-        Value::Bool(b) => Some(f64::from(u8::from(*b))),
-        Value::Null => Some(0.0),
-        _ => None,
-    }
-}
-
-impl SearchOptions {
-    pub fn new(query: impl Into<String>) -> Self {
-        Self { query: query.into(), ..Self::default() }
-    }
-
-    /// The options as the page sends them: `{ query, conversations, documents,
-    /// exclude: { file, fromSeq }, limit }`. Read the way the JavaScript did:
-    /// a field that is missing has its default, one that is there counts for
-    /// what JavaScript would take it for (`conversations: 0` is off, `limit:
-    /// null` is none), and a field nobody knows is ignored.
-    pub fn from_json(options: &Value) -> Self {
-        let field = |name: &str| options.get(name);
-        let switch = |name: &str| field(name).is_none_or(|value| truthy(Some(value)));
-        let query = match field("query") {
-            Some(Value::String(query)) => query.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            Some(Value::Bool(b)) => b.to_string(),
-            _ => String::new(),
-        };
-        let exclude = field("exclude").filter(|exclude| truthy(exclude.get("file"))).map(|exclude| Exclude {
-            file: match &exclude["file"] {
-                Value::String(file) => file.clone(),
-                other => other.to_string(),
-            },
-            // `seq >= 1.5` and `seq >= 2` leave out the same messages
-            from_seq: exclude.get("fromSeq").and_then(number).map_or(0, |from| from.ceil() as i64),
-        });
-        let limit = match field("limit") {
-            None => 6,
-            // Nothing is "as many as the limit" when the limit is no number: no limit
-            Some(value) => number(value).map_or(usize::MAX, |limit| limit.ceil().max(0.0) as usize),
-        };
-        Self { query, conversations: switch("conversations"), documents: switch("documents"), exclude, limit }
-    }
-}
-
-impl<'de> Deserialize<'de> for SearchOptions {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self::from_json(&Value::deserialize(deserializer)?))
-    }
-}
-
-/// The other half of a conversation hit: the question a reply answered, or
-/// the start of the reply to a question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Context {
-    pub role: String,
-    pub text: String,
-}
-
-/// A passage that bears on the question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Hit {
-    /// "chat" or "doc".
-    pub kind: String,
-    /// The conversation or document file.
-    #[serde(rename = "ref")]
-    pub file: String,
-    pub title: String,
-    /// The message's index in its conversation, or the passage's number in its document.
-    pub seq: i64,
-    /// "user" or "assistant"; empty for a document.
-    pub role: String,
-    pub date: String,
-    pub text: String,
-    pub context: Option<Context>,
-}
-
-/// A ranked row, before the relevance gate.
-struct Candidate {
-    id: i64,
-    source_id: i64,
-    seq: i64,
-    role: String,
-    date: String,
-    body: String,
-    raw: Option<String>,
-    lead: i64,
-    kind: String,
-    file: String,
-    source: Source,
-}
-
-fn count(conn: &Connection, sql: &str, args: Vec<Sql>) -> Outcome<i64> {
-    Ok(conn.query_row(sql, params_from_iter(args), |row| row.get(0))?)
-}
+/// Ranked rows looked at before the relevance gate.
+const CANDIDATES: i64 = 60;
+/// Passages one conversation or document may contribute to a result.
+const PER_SOURCE: usize = 2;
+/// Of the reply shown with a question that was hit, in characters.
+const CONTEXT_CHARS: usize = 400;
 
 /// The kinds of source to look in and the words to look for. When either is
 /// empty there is nothing to search, and the index is not even opened.
-pub(crate) fn scope(options: &SearchOptions) -> (Vec<&'static str>, Vec<String>) {
-    let kinds = [options.conversations.then_some("chat"), options.documents.then_some("doc")].into_iter().flatten().collect();
+pub(crate) fn scope(options: &SearchOptions) -> (Vec<Kind>, Vec<String>) {
+    let kinds = [options.conversations.then_some(Kind::Chat), options.documents.then_some(Kind::Doc)].into_iter().flatten().collect();
     (kinds, query_terms(&options.query))
+}
+
+/// The conversation whose messages the prompt already carries, and the index they start at:
+/// `options.exclude`, as the phases use it. An empty name means no conversation.
+fn carried_by_prompt(options: &SearchOptions) -> (&str, i64) {
+    match &options.exclude {
+        Some(exclude) if !exclude.file.is_empty() => (exclude.file.as_str(), exclude.from_seq),
+        _ => ("", 0),
+    }
 }
 
 /// Passages that bear on the question, best first. `kinds` and `terms` are
@@ -155,55 +62,84 @@ pub(crate) fn scope(options: &SearchOptions) -> (Vec<&'static str>, Vec<String>)
 /// passage needs half of the question's total weight, or two of its
 /// distinctive words. Without that gate nearly every message would drag
 /// something in.
-pub(crate) fn search(conn: &Connection, data: &DataFolder, options: &SearchOptions, kinds: &[&str], terms: &[String]) -> Outcome<Vec<Hit>> {
-    let (excluded, excluded_from) = match &options.exclude {
-        Some(exclude) if !exclude.file.is_empty() => (exclude.file.as_str(), exclude.from_seq),
-        _ => ("", 0),
-    };
-    let text = |s: &str| Sql::Text(s.to_owned());
-    let kind_args = || kinds.iter().map(|kind| text(kind));
+///
+/// Nothing is returned from a source whose file has changed since it was indexed, and a
+/// source whose file is gone is taken out of the index on the spot (see `assemble`).
+pub(crate) fn search(
+    conn: &Connection,
+    data: &DataFolder,
+    options: &SearchOptions,
+    kinds: &[Kind],
+    terms: &[String],
+) -> IndexResult<Vec<Hit>> {
+    let Some(weights) = term_weights(conn, options, kinds, terms)? else { return Ok(Vec::new()) };
+    let rows = candidates(conn, options, kinds, terms)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let coverage = coverage(conn, &rows, &weights)?;
+    assemble(conn, data, options, rows, &weights, &coverage)
+}
+
+/// What the first phase works out about the words of the question.
+struct TermWeights<'a> {
+    /// How many passages are in scope.
+    total: f64,
+    /// For each term, how many of those passages hold it.
+    found: HashMap<&'a str, f64>,
+    /// The terms that at least one passage holds, in the order of the question.
+    present: Vec<&'a str>,
+    /// For each term, what holding it counts for.
+    weight: HashMap<&'a str, f64>,
+    /// The weight a passage has to cover to be about the question.
+    enough: f64,
+}
+
+impl TermWeights<'_> {
+    /// Whether holding `term` says something about a passage. See `term_weights`.
+    fn distinctive(&self, term: &str) -> bool {
+        let (total, found) = (self.total, &self.found);
+        total < 50.0 || found[term] <= total / 5.0
+    }
+}
+
+/// Phase 1: the weight of each term and the bar a passage has to clear. None when there is
+/// nothing to find: no passage in scope, or none that holds any of the terms.
+fn term_weights<'a>(
+    conn: &Connection,
+    options: &SearchOptions,
+    kinds: &[Kind],
+    terms: &'a [String],
+) -> IndexResult<Option<TermWeights<'a>>> {
+    let (excluded, excluded_from) = carried_by_prompt(options);
 
     // What the prompt already carries is left out of the counts too. The question
     // itself is among it: counted, it would make every one of its words look like
     // one the index knows, and a rare one at that. Both corpus size and term
     // document frequencies are scoped to the enabled kinds so a disabled kind
     // cannot distort rarity or the small-index threshold.
-    let kind_placeholders = vec!["?"; kinds.len()].join(", ");
-    let carried = if options.conversations && !excluded.is_empty() { source_row(conn, "chat", excluded)?.map(|row| row.id) } else { None };
-    let is_carried = "SELECT id FROM chunks WHERE source_id = ? AND seq >= ?";
-    let carried_args =
-        |first: Option<Sql>, id: i64| first.into_iter().chain([Sql::Integer(id), Sql::Integer(excluded_from)]).collect::<Vec<_>>();
-    let mut total = count(
-        conn,
-        &format!("SELECT COUNT(*) n FROM chunks c JOIN sources s ON s.id = c.source_id WHERE s.kind IN ({kind_placeholders})"),
-        kind_args().collect(),
-    )?;
-    if let Some(id) = carried {
-        total -= count(conn, &format!("SELECT COUNT(*) n FROM ({is_carried})"), carried_args(None, id))?;
-    }
+    let carried = if options.conversations && !excluded.is_empty() {
+        source_row(conn, Kind::Chat, excluded)?.map(|row| Carried { source_id: row.id, from_seq: excluded_from })
+    } else {
+        None
+    };
+    let total = count_passages_in(conn, kinds, carried)?;
     if total <= 0 {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let total = total as f64;
 
     // How many passages hold each term
-    let all_with = format!(
-        "SELECT COUNT(*) n FROM fts JOIN chunks c ON c.id = fts.rowid JOIN sources s ON s.id = c.source_id WHERE fts MATCH ? AND s.kind IN ({kind_placeholders})"
-    );
-    let carried_with = format!("SELECT COUNT(*) n FROM fts WHERE fts MATCH ? AND rowid IN ({is_carried})");
     let mut found: HashMap<&str, f64> = HashMap::new();
     for term in terms {
         let phrase = match_phrase(term);
-        let mut with = count(conn, &all_with, std::iter::once(text(&phrase)).chain(kind_args()).collect())?;
-        if let Some(id) = carried {
-            with -= count(conn, &carried_with, carried_args(Some(text(&phrase)), id))?;
-        }
+        let with = count_passages_with(conn, &phrase, kinds, carried)?;
         found.insert(term, with as f64);
     }
     let rarity = |df: f64| (1.0 + (total - df + 0.5) / (df + 0.5)).ln();
     let present: Vec<&str> = terms.iter().map(String::as_str).filter(|term| found[term] > 0.0).collect();
     if present.is_empty() {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     // A word the index has never seen cannot be matched, but it is still part
     // of the question: it counts like a typical word that was found, and at
@@ -221,68 +157,72 @@ pub(crate) fn search(conn: &Connection, data: &DataFolder, options: &SearchOptio
     // holds two of its distinctive words. In a large index a word found in more
     // than a fifth of the passages distinguishes nothing; in a small one every
     // word of the question does (three conversations about one subject would
-    // otherwise make that subject's own words "common").
+    // otherwise make that subject's own words "common"). `TermWeights::distinctive`
+    // is that test.
     let enough = total_weight / 2.0 - 1e-9;
-    let distinctive = |term: &str| total < 50.0 || found[term] <= total / 5.0;
+    Ok(Some(TermWeights { total, found, present, weight, enough }))
+}
 
+/// Phase 2: the `CANDIDATES` passages the full-text index ranks best for any term of the
+/// question, best first. What the prompt already carries is not among them.
+fn candidates(conn: &Connection, options: &SearchOptions, kinds: &[Kind], terms: &[String]) -> IndexResult<Vec<Candidate>> {
+    let (excluded, excluded_from) = carried_by_prompt(options);
     let any_term = terms.iter().map(|term| match_phrase(term)).collect::<Vec<_>>().join(" OR ");
-    let rows: Vec<Candidate> = conn
-        .prepare(&format!(
-            "SELECT c.id, c.source_id, c.seq, c.role, c.date, c.body, c.raw, c.lead, s.kind, s.ref, s.title, s.size, s.mtime, s.tail, s.next_seq
-               FROM fts
-               JOIN chunks c ON c.id = fts.rowid
-               JOIN sources s ON s.id = c.source_id
-              WHERE fts MATCH ?
-                AND s.kind IN ({kind_placeholders})
-                AND NOT (s.kind = 'chat' AND s.ref = ? AND c.seq >= ?)
-              ORDER BY bm25(fts)
-              LIMIT ?"
-        ))?
-        .query_map(
-            params_from_iter(
-                std::iter::once(text(&any_term)).chain(kind_args()).chain([text(excluded), Sql::Integer(excluded_from), Sql::Integer(CANDIDATES)]),
-            ),
-            |row| {
-                let source_id = row.get(1)?;
-                Ok(Candidate {
-                    id: row.get(0)?,
-                    source_id,
-                    seq: row.get(2)?,
-                    role: row.get(3)?,
-                    date: row.get(4)?,
-                    body: row.get(5)?,
-                    raw: row.get(6)?,
-                    lead: row.get(7)?,
-                    kind: row.get(8)?,
-                    file: row.get(9)?,
-                    source: Source { id: source_id, title: row.get(10)?, size: row.get(11)?, mtime: row.get(12)?, tail: row.get(13)?, next_seq: row.get(14)? },
-                })
-            },
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    if rows.is_empty() {
-        return Ok(Vec::new());
-    }
+    ranked_candidates(conn, &any_term, kinds, excluded, excluded_from, CANDIDATES)
+}
 
-    // How much of the question each candidate covers
+/// What the third phase works out about the candidates, by `chunks.id`.
+struct Coverage {
+    /// The summed weight of the terms each candidate holds.
+    covered: HashMap<i64, f64>,
+    /// How many distinctive terms each candidate holds.
+    marks: HashMap<i64, u32>,
+}
+
+/// Phase 3: how much of the question each candidate covers.
+fn coverage(conn: &Connection, rows: &[Candidate], weights: &TermWeights<'_>) -> IndexResult<Coverage> {
     let mut covered: HashMap<i64, f64> = rows.iter().map(|row| (row.id, 0.0)).collect();
     let mut marks: HashMap<i64, u32> = rows.iter().map(|row| (row.id, 0)).collect(); // distinctive words held
-    let ids = rows.iter().map(|row| row.id.to_string()).collect::<Vec<_>>().join(", "); // integers from the database
+    let ids: Vec<i64> = rows.iter().map(|row| row.id).collect();
     {
-        let mut holding = conn.prepare(&format!("SELECT rowid FROM fts WHERE fts MATCH ? AND rowid IN ({ids})"))?;
-        for term in &present {
-            let hits: Vec<i64> = holding.query_map([match_phrase(term)], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut holding = HoldersAmong::prepare(conn, &ids)?;
+        for term in &weights.present {
+            let hits = holding.of(&match_phrase(term))?;
             for id in hits {
-                *covered.entry(id).or_default() += weight[term];
-                if distinctive(term) {
+                *covered.entry(id).or_default() += weights.weight[term];
+                if weights.distinctive(term) {
                     *marks.entry(id).or_default() += 1;
                 }
             }
         }
     }
+    Ok(Coverage { covered, marks })
+}
 
-    let mut reply_to =
-        conn.prepare("SELECT body, raw, lead FROM chunks WHERE source_id = ?1 AND seq = ?2 AND part = 0 AND role = 'assistant'")?;
+/// Phase 4: the result. The candidates are taken in rank order until there are
+/// `options.limit` of them; one is passed over when it does not cover enough of the question,
+/// when its source has given `PER_SOURCE` passages already, or when its file has changed
+/// since it was indexed.
+///
+/// That last check is the safety rule of recall: what the index holds of a changed file may
+/// be text the user has since edited or deleted, and what is returned here is sent to the
+/// provider. A source whose file is gone is taken out of the index as soon as it is seen.
+///
+/// A conversation hit comes with the other half of its exchange as `context`: a reply with
+/// the question it answered, a question with the start of its reply. When both halves of an
+/// exchange are candidates only the reply is kept, since it carries the question already.
+fn assemble(
+    conn: &Connection,
+    data: &DataFolder,
+    options: &SearchOptions,
+    rows: Vec<Candidate>,
+    weights: &TermWeights<'_>,
+    coverage: &Coverage,
+) -> IndexResult<Vec<Hit>> {
+    let (excluded, excluded_from) = carried_by_prompt(options);
+    let (covered, marks, enough) = (&coverage.covered, &coverage.marks, weights.enough);
+
+    let mut reply_to = OwnText::prepare(conn, Role::Assistant)?;
     let mut per_source: HashMap<i64, usize> = HashMap::new();
     let mut current: HashMap<i64, Option<bool>> = HashMap::new(); // source id -> source_is_current
     // A result taken back out (see below) leaves an empty place, so that the
@@ -304,10 +244,10 @@ pub(crate) fn search(conn: &Connection, data: &DataFolder, options: &SearchOptio
         let is_current = match current.get(&row.source_id) {
             Some(known) => *known,
             None => {
-                let found = source_is_current(data, &row.kind, &row.file, &row.source);
+                let found = source_is_current(data, row.kind, &row.file, &row.source);
                 current.insert(row.source_id, found);
                 if found.is_none() {
-                    forget(conn, &row.kind, &row.file)?;
+                    forget(conn, row.kind, &row.file)?;
                 }
                 found
             }
@@ -319,39 +259,35 @@ pub(crate) fn search(conn: &Connection, data: &DataFolder, options: &SearchOptio
             |results: &[Option<Hit>], place: Option<&usize>| place.and_then(|at| results[*at].as_ref()).map(|hit| hit.role.clone());
         let (question, text) = passage_text(row.body, row.raw, row.lead);
         let mut context = None;
-        if row.kind == "chat" && row.role == "assistant" {
+        if row.kind == Kind::Chat && row.role == Role::Assistant.as_str() {
             if !question.is_empty() {
-                context = Some(Context { role: "user".to_owned(), text: question });
+                context = Some(Context { role: Role::User.as_str().to_owned(), text: question });
             }
             // The question on its own adds nothing once its reply is here
             let asked_key = (row.source_id, row.seq - 1);
-            if role_at(&results, taken.get(&asked_key)).as_deref() == Some("user")
+            if role_at(&results, taken.get(&asked_key)).as_deref() == Some(Role::User.as_str())
                 && let Some(at) = taken.remove(&asked_key)
             {
                 results[at] = None;
                 kept -= 1;
                 *per_source.entry(row.source_id).or_default() -= 1;
             }
-        } else if row.kind == "chat" {
-            if role_at(&results, taken.get(&(row.source_id, row.seq + 1))).as_deref() == Some("assistant") {
+        } else if row.kind == Kind::Chat {
+            if role_at(&results, taken.get(&(row.source_id, row.seq + 1))).as_deref() == Some(Role::Assistant.as_str()) {
                 continue;
             }
-            let answer = reply_to
-                .query_row(params![row.source_id, row.seq + 1], |found| Ok((found.get(0)?, found.get(1)?, found.get(2)?)))
-                .optional()?;
+            let answer = reply_to.at(row.source_id, row.seq + 1)?;
             let in_prompt = excluded == row.file && row.seq + 1 >= excluded_from;
-            if let Some((body, raw, lead)) = answer
+            if let Some(answer) = answer
                 && !in_prompt
             {
-                context = Some(Context {
-                    role: "assistant".to_owned(),
-                    text: truncate_chars(&passage_text(body, raw, lead).1, CONTEXT_CHARS).to_owned(),
-                });
+                context =
+                    Some(Context { role: Role::Assistant.as_str().to_owned(), text: truncate_chars(&answer, CONTEXT_CHARS).to_owned() });
             }
         }
         taken.insert((row.source_id, row.seq), results.len());
         results.push(Some(Hit {
-            kind: row.kind,
+            kind: row.kind.as_str().to_owned(),
             file: row.file,
             title: row.source.title,
             seq: row.seq,
@@ -364,78 +300,4 @@ pub(crate) fn search(conn: &Connection, data: &DataFolder, options: &SearchOptio
         *per_source.entry(row.source_id).or_default() += 1;
     }
     Ok(results.into_iter().flatten().collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn options_from_the_page_are_read_as_javascript_read_them() {
-        // What the chat view sends
-        let sent = json!({ "query": "flyway", "conversations": true, "documents": false, "exclude": { "file": "a.jsonl", "fromSeq": 4 }, "limit": 6 });
-        assert_eq!(
-            SearchOptions::from_json(&sent),
-            SearchOptions {
-                query: "flyway".into(),
-                conversations: true,
-                documents: false,
-                exclude: Some(Exclude { file: "a.jsonl".into(), from_seq: 4 }),
-                limit: 6
-            }
-        );
-        // Missing fields have their defaults; unknown ones are ignored
-        assert_eq!(SearchOptions::from_json(&json!({ "query": "x", "surprise": [1, 2] })), SearchOptions::new("x"));
-        assert_eq!(SearchOptions::from_json(&json!({})), SearchOptions::default());
-        assert_eq!(SearchOptions::from_json(&Value::Null), SearchOptions::default());
-        // A field that is there counts for what JavaScript takes it for
-        let odd = SearchOptions::from_json(
-            &json!({ "query": 42, "conversations": 0, "documents": "yes", "exclude": { "file": "" }, "limit": "3" }),
-        );
-        assert_eq!(odd, SearchOptions { query: "42".into(), conversations: false, documents: true, exclude: None, limit: 3 });
-        let odd = SearchOptions::from_json(&json!({ "conversations": null, "exclude": { "file": "b.jsonl" }, "limit": null }));
-        assert_eq!(odd.exclude, Some(Exclude { file: "b.jsonl".into(), from_seq: 0 }));
-        assert!(!odd.conversations && odd.documents);
-        assert_eq!(odd.limit, 0);
-        assert_eq!(SearchOptions::from_json(&json!({ "limit": 2.5 })).limit, 3);
-        assert_eq!(SearchOptions::from_json(&json!({ "limit": -1 })).limit, 0);
-        assert_eq!(SearchOptions::from_json(&json!({ "limit": "many" })).limit, usize::MAX);
-        assert_eq!(SearchOptions::from_json(&json!({ "exclude": null })).exclude, None);
-        // And the same through serde, as a command argument arrives
-        let parsed: SearchOptions = serde_json::from_value(sent).unwrap();
-        assert_eq!(parsed.exclude.unwrap().from_seq, 4);
-    }
-
-    #[test]
-    fn a_hit_is_the_json_the_page_reads() {
-        let hit = Hit {
-            kind: "chat".into(),
-            file: "a.jsonl".into(),
-            title: "T".into(),
-            seq: 3,
-            role: "assistant".into(),
-            date: "2026-11-03T10:00:05.000Z".into(),
-            text: "reply".into(),
-            context: Some(Context { role: "user".into(), text: "asked".into() }),
-        };
-        assert_eq!(
-            serde_json::to_string(&hit).unwrap(),
-            r#"{"kind":"chat","ref":"a.jsonl","title":"T","seq":3,"role":"assistant","date":"2026-11-03T10:00:05.000Z","text":"reply","context":{"role":"user","text":"asked"}}"#
-        );
-        let document = Hit {
-            kind: "doc".into(),
-            file: "n.md".into(),
-            title: "n.md".into(),
-            seq: 0,
-            role: String::new(),
-            date: String::new(),
-            text: "x".into(),
-            context: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&document).unwrap(),
-            json!({ "kind": "doc", "ref": "n.md", "title": "n.md", "seq": 0, "role": "", "date": "", "text": "x", "context": null })
-        );
-    }
 }

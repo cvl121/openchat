@@ -1,8 +1,14 @@
-//! The Rust twin of src/shared/text.js.
+//! Text by character: cutting one to a length, and the fold a search compares with.
+//!
+//! This is the Rust twin of `src/shared/text.js`, which the page uses for the same two things
+//! (a title or a preview cut to length, a search that ignores case and accents). The two sides
+//! show and search the same conversations, so they must cut and fold alike: a change here
+//! belongs there too, with the same test cases (`tests/i18n.test.js`).
 
 use unicode_normalization::UnicodeNormalization;
 
-/// The first `n` characters of `s` (never half of one).
+/// The first `n` characters of `s`, or all of it where it has no more. It counts characters
+/// (Unicode scalar values), not bytes, so it never cuts one in half.
 pub fn truncate_chars(s: &str, n: usize) -> &str {
     match s.char_indices().nth(n) {
         Some((at, _)) => &s[..at],
@@ -10,6 +16,7 @@ pub fn truncate_chars(s: &str, n: usize) -> &str {
     }
 }
 
+/// The fold of one character: see [`fold_text`].
 fn fold_char(ch: char) -> char {
     // Lower case, where that is still one character
     let mut lowered = ch.to_lowercase();
