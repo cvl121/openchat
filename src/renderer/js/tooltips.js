@@ -54,8 +54,15 @@ export function initTooltips() {
       element.removeAttribute('title');
       if (title.trim()) {
         element.dataset.tip = title;
-        const named = element.hasAttribute('aria-label') || element.hasAttribute('aria-labelledby') || element.textContent.trim();
-        if (!named) element.setAttribute('aria-label', title);
+        const autoAria = element.dataset.tipAria === '1';
+        const named =
+          (!autoAria && element.hasAttribute('aria-label')) ||
+          element.hasAttribute('aria-labelledby') ||
+          element.textContent.trim();
+        if (!named) {
+          element.setAttribute('aria-label', title);
+          element.dataset.tipAria = '1';
+        }
       } else {
         delete element.dataset.tip;
       }
@@ -121,6 +128,7 @@ export function initTooltips() {
   });
   document.addEventListener('focusout', hide);
   document.addEventListener('pointerdown', hide, true);
+  document.addEventListener('click', hide, true);
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') hide();
   });

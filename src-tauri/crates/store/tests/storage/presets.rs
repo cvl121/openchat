@@ -40,6 +40,21 @@ fn a_preset_is_listed_and_deleted_by_the_name_written_in_it_whatever_its_file_is
     assert!(!names().contains(&json!("Imported Name")));
     store.delete_preset("Upper Preset").unwrap();
     assert!(!names().contains(&json!("Upper Preset")));
+
+    // Nameless SillyTavern preset with uppercase extension, and sanitizer-colliding files
+    fs::write(presets.join("NAMELESS.JSON"), json!({ "temp": 0.7 }).to_string()).unwrap();
+    assert!(names().contains(&json!("NAMELESS")));
+    store.delete_preset("NAMELESS").unwrap();
+    assert!(!names().contains(&json!("NAMELESS")));
+
+    fs::write(presets.join("taken.json"), json!({ "name": "taken", "generationParams": {} }).to_string()).unwrap();
+    if fs::write(presets.join("taken..json"), json!({ "name": "taken.", "generationParams": {} }).to_string()).is_ok()
+        && presets.join("taken..json").exists()
+    {
+        store.delete_preset("taken.").unwrap();
+        assert!(presets.join("taken.json").exists(), "must not delete colliding preset 'taken'");
+        assert!(!presets.join("taken..json").exists());
+    }
 }
 
 #[test]

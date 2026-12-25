@@ -15,6 +15,9 @@ use openchat_core::{CancellationToken, ReplyCallbacks};
 /// How much of what a program wrote to standard error is kept: the end of it.
 /// In characters, never cutting one.
 const STDERR_KEEP: usize = 4000;
+/// Maximum size of a single output line buffered in memory (32 MB): protects against runaway
+/// verbose tool-result lines without cutting normal streamed JSONL events.
+const MAX_LINE_BYTES: usize = 32 * 1024 * 1024;
 
 /// One reply being read: the text so far and what the program has reported.
 pub(crate) struct Reply<'a> {
@@ -23,6 +26,10 @@ pub(crate) struct Reply<'a> {
     cancel: &'a CancellationToken,
     /// Output that has arrived and is not yet a whole line.
     unread: Vec<u8>,
+    /// Offset into `unread` up to which bytes have already been scanned for `\n`.
+    scanned: usize,
+    /// Set when an oversized line exceeded [`MAX_LINE_BYTES`] and its remainder is being dropped.
+    discarding_line: bool,
     /// The reply so far.
     pub(crate) full: String,
     /// The next text begins a new block: it is set apart from what came before.
@@ -35,7 +42,17 @@ impl<'a> Reply<'a> {
     /// An empty reply, to be read with `read_line` and handed on through `callbacks` until
     /// `cancel` says that nobody wants it any more.
     pub(crate) fn new(read_line: LineReader, callbacks: &'a ReplyCallbacks, cancel: &'a CancellationToken) -> Self {
-        Self { read_line, callbacks, cancel, unread: Vec::new(), full: String::new(), need_break: false, reported: None }
+        Self {
+            read_line,
+            callbacks,
+            cancel,
+            unread: Vec::new(),
+            scanned: 0,
+            discarding_line: false,
+            full: String::new(),
+            need_break: false,
+            reported: None,
+        }
     }
 
     /// Whether nobody is watching this reply as it is produced: a one-shot request (a title, a
@@ -50,23 +67,51 @@ impl<'a> Reply<'a> {
     /// Output arrives in pieces that can end inside a line, or inside a
     /// character: lines are cut out of the bytes, and only a whole line is
     /// read as text (a line feed is never part of a longer character).
-    pub(crate) fn take_output(&mut self, bytes: &[u8]) -> bool {
+    pub(crate) fn take_output(&mut self, mut bytes: &[u8]) -> bool {
+        if self.discarding_line {
+            let Some(newline) = bytes.iter().position(|b| *b == b'\n') else {
+                return !self.cancel.is_cancelled();
+            };
+            self.discarding_line = false;
+            bytes = &bytes[newline + 1..];
+        }
         self.unread.extend_from_slice(bytes);
         let mut from = 0;
-        while let Some(at) = self.unread[from..].iter().position(|b| *b == b'\n') {
-            let line = String::from_utf8_lossy(&self.unread[from..from + at]).into_owned();
-            from += at + 1;
-            if !self.take(&line) {
-                return false;
+        let mut search_from = self.scanned;
+        while let Some(rel) = self.unread[search_from..].iter().position(|b| *b == b'\n') {
+            let end = search_from + rel;
+            let slice = &self.unread[from..end];
+            from = end + 1;
+            search_from = from;
+            if slice.len() <= MAX_LINE_BYTES {
+                let line = String::from_utf8_lossy(slice).into_owned();
+                if !self.take(&line) {
+                    return false;
+                }
             }
         }
-        self.unread.drain(..from);
+        if from > 0 {
+            self.unread.drain(..from);
+        }
+        if self.unread.len() > MAX_LINE_BYTES {
+            self.unread.clear();
+            self.scanned = 0;
+            self.discarding_line = true;
+            return !self.cancel.is_cancelled();
+        }
+        self.scanned = self.unread.len();
         true
     }
 
     /// Take what is left once the output has ended: a last line that no line feed followed.
     /// False once the request has been stopped.
     pub(crate) fn take_rest(&mut self) -> bool {
+        self.scanned = 0;
+        if self.discarding_line {
+            self.discarding_line = false;
+            self.unread.clear();
+            return !self.cancel.is_cancelled();
+        }
         let rest = std::mem::take(&mut self.unread);
         let rest = String::from_utf8_lossy(&rest);
         js_trim(&rest).is_empty() || self.take(&rest)

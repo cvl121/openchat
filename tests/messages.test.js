@@ -9,6 +9,7 @@ import {
   ensureAlternatives,
   hasNewAttachments,
   lastAssistantIndex,
+  lastTurnMessage,
   pushAlternative,
   setShownText,
   showAlternative,
@@ -96,4 +97,6 @@ test('lastAssistantIndex: the newest message that is a reply', () => {
   assert.equal(lastAssistantIndex(chat()), -1);
   assert.equal(lastAssistantIndex(null), -1);
   assert.equal(lastAssistantIndex(undefined), -1);
+  assert.deepEqual(lastTurnMessage(chat(user('q'), reply('note', { is_system: true }))), user('q'));
+  assert.equal(lastTurnMessage(chat(reply('note', { is_system: true }))), null);
 });

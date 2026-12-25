@@ -170,6 +170,7 @@ export function markDeleted(file) {
   deletedChats.add(key);
   chatDrafts.delete(key);
   pendingAttachments.delete(key);
+  pendingUploads.delete(key);
   chatNotices.delete(key);
   imageModes.delete(key);
 }
@@ -177,6 +178,56 @@ export function markDeleted(file) {
 /** The conversation is on disk after all (a failed delete, or a file that came back with an import). */
 export function unmarkDeleted(file) {
   deletedChats.delete(convKey(file));
+}
+
+// Conversations currently persisting a send/edit before generateResponse
+// registers a run, preventing double-Enter / double-click / shortcut races.
+const pendingSends = new Set(); // convKey
+
+/** Whether a send or an edit of the conversation `key` is being saved, ahead of its run. */
+export function sendPending(key) {
+  return key != null && pendingSends.has(key);
+}
+
+/** Mark the conversation `key` as saving a send or an edit. The caller releases it in a `finally`. */
+export function holdSend(key) {
+  if (key != null) pendingSends.add(key);
+}
+
+/** The save of the conversation `key` is over, whichever way it went. */
+export function releaseSend(key) {
+  if (key != null) pendingSends.delete(key);
+}
+
+// In-flight paste/drop attachment uploads per conversation, so pressing Enter
+// immediately after pasting an image awaits staging before sending.
+const pendingUploads = new Map(); // convKey -> Set<Promise<unknown>>
+
+/** Track a paste/drop upload task for `file` until it settles. */
+export function trackUpload(file, promise) {
+  if (!file) return promise;
+  const key = convKey(file);
+  let set = pendingUploads.get(key);
+  if (!set) {
+    set = new Set();
+    pendingUploads.set(key, set);
+  }
+  const done = () => {
+    set.delete(promise);
+    if (!set.size) pendingUploads.delete(key);
+  };
+  set.add(promise);
+  promise.then(done, done);
+  return promise;
+}
+
+/** Wait for any in-flight paste/drop uploads on `file` to finish staging. */
+export async function waitForUploads(file) {
+  if (!file) return;
+  const key = convKey(file);
+  while (pendingUploads.get(key)?.size) {
+    await Promise.allSettled([...pendingUploads.get(key)]);
+  }
 }
 
 // Staged attachments: files the user attached to the message they are

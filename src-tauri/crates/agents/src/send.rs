@@ -32,6 +32,11 @@ use tokio::time::Instant;
 
 /// A one-shot request (a title, a summary) that produces nothing for this long is given up.
 pub const QUIET_TIMEOUT: Duration = Duration::from_millis(180_000);
+/// Hard wall-clock cap on a one-shot request even if it keeps writing activity lines.
+const ONE_SHOT_MAX_DURATION: Duration = Duration::from_secs(300);
+/// Maximum time spent draining pipes after the child process itself has already exited, so an
+/// inherited grandchild descriptor can never hang `exchange` indefinitely.
+const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// A request that may go ahead: what `resolve` found out about it.
 struct Resolved<'a> {
@@ -46,6 +51,8 @@ struct Resolved<'a> {
     model: &'a str,
     /// The switches, as they were when the request began.
     switches: SwitchState,
+    /// Whether this request explicitly opted out of data access (background one-shots, connection test).
+    no_data_access: bool,
 }
 
 /// What `prepare` made: how the program is started, and what `exchange` and `Reply` need.
@@ -120,7 +127,8 @@ impl CliAgents {
         if !model.is_empty() && !SAFE_MODEL.is_match(model) {
             return Err(failure(agent, &format!("invalid model name: {model}")));
         }
-        Ok(Resolved { id, agent, program, model, switches })
+        let no_data_access = config.get("noDataAccess") == Some(&Value::Bool(true));
+        Ok(Resolved { id, agent, program, model, switches, no_data_access })
     }
 
     /// The folder a program is started in: empty, and the app's own.
@@ -137,7 +145,7 @@ impl CliAgents {
     fn prepare(&self, request: &Resolved, messages: &[Value]) -> Result<Prepared, SendError> {
         let (id, model, program) = (request.id, request.model, &request.program);
         let cwd = self.workspace_dir().map_err(|err| SendError::Failed(err.to_string()))?;
-        let dirs = if request.switches.data_access { readable_dirs(&self.data) } else { Vec::new() };
+        let dirs = if request.switches.data_access && !request.no_data_access { readable_dirs(&self.data) } else { Vec::new() };
         let read_dirs: Vec<String> = dirs.iter().map(|d| d.path.clone()).collect();
         let invocation = invocation_for(
             id,
@@ -171,7 +179,12 @@ async fn exchange(
     // Nobody is watching a one-shot request: do not wait on a stuck program for ever
     let one_shot = reply.is_one_shot();
     let quiet = tokio::time::sleep(QUIET_TIMEOUT);
+    let hard_cap = tokio::time::sleep(ONE_SHOT_MAX_DURATION);
+    let post_exit_drain = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(quiet);
+    tokio::pin!(hard_cap);
+    tokio::pin!(post_exit_drain);
+    let mut drain_armed = false;
 
     // The prompt is written while the answer is read: a program that
     // speaks before it has read everything must not leave both sides
@@ -194,6 +207,10 @@ async fn exchange(
 
     // The program is done when it has exited and both streams have ended
     while out_open || err_open || exit.is_none() {
+        if exit.is_some() && (out_open || err_open) && !drain_armed {
+            drain_armed = true;
+            post_exit_drain.as_mut().reset(Instant::now() + POST_EXIT_DRAIN_TIMEOUT);
+        }
         tokio::select! {
             biased;
             _ = cancel.cancelled() => {
@@ -201,6 +218,10 @@ async fn exchange(
                 return Err(SendError::Stopped);
             }
             _ = &mut quiet, if one_shot => {
+                end_in_background(child, entry);
+                return Err(failure(agent, &t!("errors.agentTimeout")));
+            }
+            _ = &mut hard_cap, if one_shot => {
                 end_in_background(child, entry);
                 return Err(failure(agent, &t!("errors.agentTimeout")));
             }
@@ -223,6 +244,10 @@ async fn exchange(
                 Ok(ended) => exit = Some(ended),
                 Err(err) => return Err(failure(agent, &err.to_string())),
             },
+            _ = &mut post_exit_drain, if drain_armed => {
+                out_open = false;
+                err_open = false;
+            }
         }
     }
     drop(entry);
@@ -239,6 +264,9 @@ fn conclude(agent: &CliAgent, ended: Ended, mut reply: Reply<'_>) -> Result<Stri
     }
     let stderr = stderr.text();
     if let Some(reported) = &reply.reported {
+        if reported.starts_with("Claude Code stopped:") && !stderr.is_empty() {
+            return Err(failure(agent, &format!("{reported}\n{stderr}")));
+        }
         return Err(failure(agent, reported));
     }
     if exit.code != Some(0) {

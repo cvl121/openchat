@@ -15,9 +15,20 @@ import { summaryAfterRemoval } from '../../promptBuilder.js';
 import { state, userName, convKey } from '../../state.js';
 import { pushUndo, popUndo } from '../../undo.js';
 import { runFor, isCurrentChatGenerating } from '../../runs.js';
-import { setShownText, ensureAlternatives, pushAlternative, withoutStreamingFlag } from '../../messages.js';
+import { setShownText, ensureAlternatives, pushAlternative, withoutStreamingFlag, lastAssistantIndex, lastTurnMessage } from '../../messages.js';
 import { t } from '../../../../shared/i18n.js';
-import { hooks, nextSelection, isLatestSelection, setCurrentChat, patchNotice, isCurrentConversation, isDeleted, isOnScreen } from './session.js';
+import {
+  hooks,
+  nextSelection,
+  isLatestSelection,
+  setCurrentChat,
+  patchNotice,
+  currentConvKey,
+  inlineEditOpen,
+  isCurrentConversation,
+  isDeleted,
+  isOnScreen,
+} from './session.js';
 import { persistChat } from './store.js';
 import { refreshConversations } from './conversations.js';
 import { generateResponse, regenerateLast, sendPending, holdSend, releaseSend, forgetReroute } from './generation.js';
@@ -40,10 +51,14 @@ import { generateResponse, regenerateLast, sendPending, holdSend, releaseSend, f
  * @param {Message} msg
  * @param {number} index  its place in the conversation on screen
  */
+function isCurrentChatBusy() {
+  return isCurrentChatGenerating() || sendPending(currentConvKey());
+}
+
 export function editMessage(msg, index) {
-  // No edits while this chat streams: a save's rewrite would race the
-  // finishing run's append and duplicate the reply on disk
-  if (isCurrentChatGenerating()) return;
+  // No edits while this chat streams or saves a send, nor a second concurrent
+  // inline editor (whose repaint on save/cancel would wipe the first editor)
+  if (isCurrentChatBusy() || !state.currentChat || inlineEditOpen()) return;
   const messagesEl = document.getElementById('messages');
   const msgEl = messagesEl?.querySelector(`[data-index="${index}"] .msg-body`);
   if (!msgEl) return;
@@ -78,7 +93,13 @@ export function editMessage(msg, index) {
   // first rewinds to this message so the fresh response follows it. An edited
   // assistant message is kept as a swipe next to the new alternative.
   const messages = chat.messages;
-  const lastIsReplyToThis = msg.is_user && index === messages.length - 2 && !messages.at(-1)?.is_user;
+  const lastAssistant = lastAssistantIndex(chat);
+  const lastTurn = lastTurnMessage(chat);
+  const lastIsReplyToThis =
+    msg.is_user &&
+    lastAssistant > index &&
+    lastTurn === messages[lastAssistant] &&
+    !messages.slice(index + 1, lastAssistant).some((m) => !m.is_system);
   const rewinds = index < messages.length - 1 && !lastIsReplyToThis;
   const regenTitle = msg.is_user
     ? rewinds
@@ -97,7 +118,7 @@ export function editMessage(msg, index) {
       if (isCurrentConversation(chat.file) && state.currentChat !== chat) return;
       if (msg.is_user) {
         if (lastIsReplyToThis) {
-          await regenerateLast({ chat });
+          await regenerateLast({ chat, recordUndo: false });
           return;
         }
         await rewindTo(chat, index);
@@ -118,7 +139,14 @@ export function editMessage(msg, index) {
     }
   });
   const saveOnly = once(async () => {
-    await save();
+    const key = convKey(chat.file);
+    if (isDeleted(chat.file) || runFor(chat.file) || sendPending(key)) return;
+    holdSend(key);
+    try {
+      await save();
+    } finally {
+      releaseSend(key);
+    }
     if (isOnScreen(chat)) hooks.renderChat();
   });
   // Escape cancels, ⌘/Ctrl+Enter saves — never during an IME composition,
@@ -216,7 +244,7 @@ function deleteScopeDialog(after) {
 export async function deleteMessage(index, { fromHere = null } = {}) {
   // Same rule as editMessage/swipeAt: no array mutation while this chat
   // streams — the run's append/rewrite would race the delete on disk
-  if (isCurrentChatGenerating() || !state.currentChat) return;
+  if (isCurrentChatBusy() || !state.currentChat) return;
   const chat = state.currentChat;
   const target = chat.messages[index];
   if (!target) return;
@@ -227,7 +255,7 @@ export async function deleteMessage(index, { fromHere = null } = {}) {
   // The dialog awaited: the user may have switched chats or started a reply,
   // or the list changed under the dialog (undo and regenerate have shortcuts)
   // — the index must still name the message the trash button belonged to
-  if (chat !== state.currentChat || isCurrentChatGenerating() || chat.messages[index] !== target) return;
+  if (chat !== state.currentChat || isCurrentChatBusy() || chat.messages[index] !== target) return;
   pushUndo();
   const count = scope ? chat.messages.length - index : 1;
   chat.messages.splice(index, count);
@@ -244,8 +272,8 @@ export async function deleteMessage(index, { fromHere = null } = {}) {
  */
 export async function chatUndo() {
   // Undo swaps the messages array for a snapshot clone — never while a run
-  // is streaming into the live array.
-  if (isCurrentChatGenerating()) return;
+  // is streaming into the live array or a send is persisting.
+  if (isCurrentChatBusy() || !state.currentChat) return;
   const chat = state.currentChat;
   if (popUndo()) {
     clearStaleNotices(chat);
@@ -257,7 +285,7 @@ export async function chatUndo() {
 
 /** Copy messages 0..index into a fresh chat file and switch to it. */
 export async function branchFrom(index) {
-  if (isCurrentChatGenerating() || !state.currentChat) return;
+  if (isCurrentChatBusy() || !state.currentChat) return;
   const src = state.currentChat;
   const token = nextSelection(); // a branch is a chat switch like any other
   let branch;

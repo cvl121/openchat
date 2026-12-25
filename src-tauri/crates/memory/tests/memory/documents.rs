@@ -51,6 +51,17 @@ fn what_is_not_readable_text_is_refused() {
     let binary = env.root().join("blob.txt");
     fs::write(&binary, [0x50, 0x4b, 0x00, 0x03, 0x04]).unwrap();
     assert!(env.memory.add_document(&binary).unwrap_err().message().contains("blob.txt"));
+
+    // UTF-16LE with BOM (common on Windows) is valid text and indexed cleanly
+    let utf16 = env.root().join("export.txt");
+    let mut bytes = vec![0xFF, 0xFE];
+    for unit in "The observatory dome code is Alnitak.".encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(&utf16, bytes).unwrap();
+    let added = env.memory.add_document(&utf16).unwrap();
+    assert!(env.search_with(json!({ "query": "observatory dome Alnitak", "conversations": false })).iter().any(|h| h.file == added.file));
+    env.memory.remove_document(&added.file).unwrap();
     let big = env.root().join("big.txt");
     fs::File::create(&big).unwrap().set_len(6 * 1024 * 1024).unwrap();
     let too_large = env.memory.add_document(&big).unwrap_err();

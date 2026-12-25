@@ -66,6 +66,13 @@ fn read_claude_code_line_an_error_result_is_an_error() {
         read_claude_code_line(&json!({ "type": "result", "subtype": "error_max_turns" }).to_string()),
         [AgentEvent::Error("Claude Code stopped: error_max_turns".into())]
     );
+    let exec_err = json!({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "is_error": true,
+        "errors": ["Not logged in · Please run /login"],
+    });
+    assert_eq!(read_claude_code_line(&exec_err.to_string()), [AgentEvent::Error("Not logged in · Please run /login".into())]);
 }
 
 #[test]
@@ -109,6 +116,7 @@ fn read_codex_cli_line_a_completed_turn_gives_usage_and_says_that_the_turn_ended
         ),
         [AgentEvent::Usage(json!({ "inTokens": 24763, "outTokens": 122 })), AgentEvent::Completed]
     );
+    assert_eq!(read_codex_cli_line(r#"{"type":"turn.completed"}"#), [AgentEvent::Completed]);
 }
 
 #[test]

@@ -35,11 +35,11 @@ use std::time::Duration;
 /// The version of what is stored, kept in `meta` under the key `schema`. A file with another
 /// version is deleted and built again from the conversations and documents (`open_database`).
 ///
-/// A version before 0.10 of the app wrote version "1": the same tables, but with the text of
-/// scripts written without spaces split into dictionary words. This crate splits it into
-/// characters (`text::index_text`), and a search made for one form does not match the other,
-/// so nothing in a version "1" file can be used.
-pub(crate) const SCHEMA_VERSION: &str = "2";
+/// Version "1" (before 0.10) split scripts without spaces into dictionary words rather than
+/// characters; version "2" kept only a 64-byte trailing `tail` and did not NFC-normalize
+/// indexed text. Version "3" stores the SHA-256 digest of the indexed prefix in `sources.tail`
+/// and NFC-normalizes `chunks.body`.
+pub(crate) const SCHEMA_VERSION: &str = "3";
 
 /// The index file of a data folder: `index/memory.db`. SQLite keeps two more files beside it
 /// while it is open (`memory.db-wal`, `memory.db-shm`).
@@ -69,8 +69,9 @@ pub(crate) fn db_path(data: &DataFolder) -> PathBuf {
 ///   written.
 /// - `mtime`: the file's modification time when it was indexed (`files::Stat::mtime`), or 0
 ///   to have the next pass look at the file again.
-/// - `tail`: conversations only. The last 64 bytes of the indexed part, in hex. With `size`
-///   it tells a file that has only grown from one that was rewritten (`files::indexed_end`).
+/// - `tail`: the SHA-256 digest of the indexed bytes `[0 .. size]`, in hex. With `size` it
+///   tells a file that is unchanged (or a conversation that has only grown) from one whose
+///   indexed part was edited or rewritten (`files::verify_grown_prefix`).
 /// - `next_seq`: conversations only. The `seq` the next message of the file will have.
 ///
 /// # `chunks`: one row for each passage

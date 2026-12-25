@@ -94,6 +94,22 @@ async fn sign_in_starting_a_second_sign_in_cancels_the_first() {
 }
 
 #[tokio::test]
+async fn concurrent_sign_ins_leave_at_most_one_active_and_cancel_stops_it() {
+    let auth = Arc::new(OpenRouterAuth::new());
+    let (_, fetch1) = key_stub();
+    let (_, fetch2) = key_stub();
+    let a1 = auth.clone();
+    let a2 = auth.clone();
+    let t1 = tokio::spawn(async move { a1.sign_in(|_| async { Ok(()) }, fetch1, Duration::from_secs(5)).await });
+    let t2 = tokio::spawn(async move { a2.sign_in(|_| async { Ok(()) }, fetch2, Duration::from_secs(5)).await });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    auth.cancel_sign_in();
+    let (r1, r2) = tokio::join!(t1, t2);
+    assert_eq!(message(r1.unwrap()), t!("errors.signInCancelled"));
+    assert_eq!(message(r2.unwrap()), t!("errors.signInCancelled"));
+}
+
+#[tokio::test]
 async fn sign_in_fails_when_the_browser_cannot_be_opened_and_leaves_nothing_listening() {
     let auth = OpenRouterAuth::new();
     let seen = Arc::new(Mutex::new(None));

@@ -9,29 +9,45 @@ use openchat_core::js_compat::truthy;
 use serde_json::{Map, Value, json};
 
 /// Gemini. Same leading-run split as Claude: positional system entries stay in place as user
-/// turns, and the stable systemInstruction + prefix earns Gemini's implicit prompt caching.
-/// The fields go out in the order they are inserted below.
+/// turns (merged with neighbouring same-role turns so `contents` strictly alternates starting
+/// with `user`), and the stable `systemInstruction` + prefix earns Gemini's implicit prompt
+/// caching. Unsigned `inline_data` images/PDFs on `assistant` (`model`) turns are omitted so
+/// Gemini 3 does not reject them for missing `thoughtSignature`s.
 pub(super) fn gemini_body(messages: &[Value], config: &Config) -> Value {
     let (system, rest) = split_leading_system(messages);
-    let mut contents = Vec::new();
+    let mut contents: Vec<Value> = Vec::new();
     for message in rest {
+        let is_assistant = has_role(message, "assistant");
+        let images = image_data(message);
+        let files = pdf_files(message, config);
         let mut parts = Vec::new();
         if truthy(message.get("content")) {
             parts.push(json!({ "text": message["content"] }));
         }
-        for (mime, data) in image_data(message) {
-            parts.push(json!({ "inline_data": { "mime_type": mime, "data": data } }));
-        }
-        for file in pdf_files(message, config) {
-            parts.push(json!({ "inline_data": { "mime_type": "application/pdf", "data": pdf_data(file) } }));
+        if !is_assistant {
+            for (mime, data) in &images {
+                parts.push(json!({ "inline_data": { "mime_type": mime, "data": data } }));
+            }
+            for file in &files {
+                parts.push(json!({ "inline_data": { "mime_type": "application/pdf", "data": pdf_data(file) } }));
+            }
+        } else if parts.is_empty() && (!images.is_empty() || !files.is_empty()) {
+            parts.push(json!({ "text": "[Generated image]" }));
         }
         if !parts.is_empty() {
-            let role = if has_role(message, "assistant") { "model" } else { "user" };
-            contents.push(json!({ "role": role, "parts": parts }));
+            let role = if is_assistant { "model" } else { "user" };
+            match contents.last_mut() {
+                Some(last) if last.get("role").and_then(Value::as_str) == Some(role) => {
+                    if let Some(existing) = last.get_mut("parts").and_then(Value::as_array_mut) {
+                        existing.extend(parts);
+                    }
+                }
+                _ => contents.push(json!({ "role": role, "parts": parts })),
+            }
         }
     }
-    if contents.is_empty() {
-        contents.push(json!({ "role": "user", "parts": [{ "text": "[Begin]" }] }));
+    if contents.first().and_then(|first| first.get("role")).and_then(Value::as_str) != Some("user") {
+        contents.insert(0, json!({ "role": "user", "parts": [{ "text": "[Begin]" }] }));
     }
     let mut generation = Map::new();
     put(&mut generation, "maxOutputTokens", config.param("max_tokens"));
@@ -45,9 +61,8 @@ pub(super) fn gemini_body(messages: &[Value], config: &Config) -> Value {
         Some(Value::Array(stops)) if !stops.is_empty() => {
             generation.insert("stopSequences".to_owned(), Value::Array(stops.iter().take(5).cloned().collect()));
         }
-        // One sequence given as bare text is cut at five characters
         Some(Value::String(stop)) if !stop.is_empty() => {
-            generation.insert("stopSequences".to_owned(), Value::String(stop.chars().take(5).collect()));
+            generation.insert("stopSequences".to_owned(), json!([stop]));
         }
         _ => {}
     }

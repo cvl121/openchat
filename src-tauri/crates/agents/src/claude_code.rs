@@ -136,10 +136,26 @@ pub fn read_claude_code_line(line: &str) -> Vec<AgentEvent> {
             let subtype = o.get("subtype");
             let result = o.get("result").and_then(Value::as_str);
             if truthy(o.get("is_error")) || (truthy(subtype) && subtype.and_then(Value::as_str) != Some("success")) {
-                events.push(AgentEvent::Error(match result.filter(|r| !r.is_empty()) {
-                    Some(result) => result.to_owned(),
-                    None => format!("Claude Code stopped: {}", present(subtype).map_or("error".to_owned(), |s| value_as_text(Some(s)))),
-                }));
+                let from_errors = o.get("errors").and_then(Value::as_array).and_then(|items| {
+                    let parts: Vec<String> = items
+                        .iter()
+                        .filter_map(|item| match item {
+                            Value::String(s) if !s.is_empty() => Some(s.clone()),
+                            Value::Object(_) => present(item.get("message")).map(|m| value_as_text(Some(m))).filter(|s| !s.is_empty()),
+                            _ => None,
+                        })
+                        .collect();
+                    (!parts.is_empty()).then(|| parts.join("\n"))
+                });
+                let from_error = o.get("error").and_then(|err| match err {
+                    Value::String(s) if !s.is_empty() => Some(s.clone()),
+                    Value::Object(_) => present(err.get("message")).map(|m| value_as_text(Some(m))).filter(|s| !s.is_empty()),
+                    _ => None,
+                });
+                let detail = result.filter(|r| !r.is_empty()).map(str::to_owned).or(from_errors).or(from_error).unwrap_or_else(|| {
+                    format!("Claude Code stopped: {}", present(subtype).map_or("error".to_owned(), |s| value_as_text(Some(s))))
+                });
+                events.push(AgentEvent::Error(detail));
             } else {
                 if o.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {
                     events.push(AgentEvent::FinishReason("length".to_owned()));

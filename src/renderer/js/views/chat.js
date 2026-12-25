@@ -54,6 +54,7 @@ import {
   clearImageModes,
   attachmentsFor,
   removeAttachment,
+  trackUpload,
   rerender,
   patchNotice,
   currentNotice,
@@ -197,8 +198,6 @@ export function renderChat({ scrollBottom = false } = {}) {
   const prevScroll = scrollAnchor();
   const { draftKey, draft } = carryDraft();
 
-  clear(main);
-
   const config = apiConfig(state.currentChat?.metadata?.model);
   const notice = currentNotice();
   const root = el('div', { id: 'chat-root' });
@@ -208,6 +207,9 @@ export function renderChat({ scrollBottom = false } = {}) {
   followNewest(root, messagesEl, messages, lastAssistant);
   const { input, autoGrow, updateDraftTokens } = addComposer(root, draftKey);
 
+  // Clear #main only after `root` built without throwing, so a corrupt chat
+  // message never blanks the screen.
+  clear(main);
   main.append(root);
   const settleToken = ++settleSeq;
   if (draft?.value) input.value = draft.value;
@@ -574,10 +576,12 @@ function addComposer(root, draftKey) {
     const up = () => {
       document.removeEventListener('mousemove', move);
       document.removeEventListener('mouseup', up);
+      window.removeEventListener('blur', up);
       scheduleSettingsSave();
     };
     document.addEventListener('mousemove', move);
     document.addEventListener('mouseup', up);
+    window.addEventListener('blur', up);
   });
   inputResizer.addEventListener('dblclick', () => {
     state.settings.chatInputHeight = 38;
@@ -618,7 +622,7 @@ function addComposer(root, draftKey) {
     let staged = 0;
     for (const file of files) {
       if (isDeleted(chat.file)) break;
-      if (await stageFileObject(file, chat)) staged++;
+      if (await trackUpload(chat.file, stageFileObject(file, chat))) staged++;
     }
     if (staged) rerender(chat);
   });
@@ -632,7 +636,7 @@ function addComposer(root, draftKey) {
     // The page gets a dropped file's contents, never its path
     for (const file of e.dataTransfer.files) {
       if (isDeleted(chat.file)) break;
-      if (await stageFileObject(file, chat)) staged++;
+      if (await trackUpload(chat.file, stageFileObject(file, chat))) staged++;
     }
     if (staged) rerender(chat);
   });

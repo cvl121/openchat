@@ -36,7 +36,16 @@ export async function openHistory() {
   if (!convos.length) list.append(el('p', { style: { color: 'var(--text-dim)' } }, t('chat.noPreviousChats')));
   for (const convo of convos) {
     const isCurrent = isCurrentConversation(convo.file);
-    const open = async () => { overlay.close(); await openConversation(convo.file); };
+    const open = async () => {
+      overlay.close();
+      try {
+        await openConversation(convo.file);
+      } catch (err) {
+        toast(t('chat.openFailed', { name: conversationTitle(convo), msg: err.message }), 'error');
+      }
+    };
+    const created = convo.metadata?.create_date ? new Date(convo.metadata.create_date) : null;
+    const displayDate = created && !isNaN(created) ? created : new Date(convo.mtime);
     list.append(
       el(
         'div',
@@ -47,7 +56,7 @@ export async function openHistory() {
           // The conversation's name, as the sidebar shows it; the date it
           // was started is the detail
           el('div', { class: 'list-title' }, `${conversationTitle(convo)}${isCurrent ? t('chat.currentMarker') : ''}`),
-          el('div', { class: 'list-sub' }, `${new Date(convo.metadata?.create_date ?? convo.mtime).toLocaleString(currentLocale())} · ${t('common.nMessages', { count: convo.messageCount })}`)
+          el('div', { class: 'list-sub' }, `${displayDate.toLocaleString(currentLocale())} · ${t('common.nMessages', { count: convo.messageCount })}`)
         ),
         iconBtn({ class: 'btn-icon', title: t('chat.exportChat'), 'aria-label': t('chat.exportChat'), label: t('label.export'), onclick: () => openExportDialog(convo.file) }, icon('export')),
         iconBtn({

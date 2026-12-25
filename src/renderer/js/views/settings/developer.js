@@ -9,7 +9,7 @@
 
 import { el, clear } from '../../util.js';
 import { toast } from '../../toast.js';
-import { state } from '../../state.js';
+import { state, flushSettingsSave } from '../../state.js';
 import { PROVIDERS, chatProviderIds, isCliAgent } from '../../config.js';
 import { checkboxRow } from '../../components.js';
 import { icon } from '../../icons.js';
@@ -76,12 +76,13 @@ function agentSwitches() {
   const current = () => s.cliAgents ?? { enabled: false, dataAccess: false };
   const change = async (next) => {
     try {
+      await flushSettingsSave();
       s.cliAgents = await window.tavern.agents.configure({ ...current(), ...next });
     } catch (err) {
       toast(err.message, 'error');
     }
     // With the agents off, the provider cannot stay on one (the Rust side has already saved that)
-    if (!s.cliAgents.enabled && isCliAgent(s.activeAPI)) s.activeAPI = chatProviderIds()[0];
+    if (!current().enabled && isCliAgent(s.activeAPI)) s.activeAPI = chatProviderIds()[0];
     hooks.renderSettings();
   };
   const rows = [

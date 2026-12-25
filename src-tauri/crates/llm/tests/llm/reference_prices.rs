@@ -23,6 +23,7 @@ fn the_reference_list_maps_vendors_to_providers_normalizes_ids_and_prefers_the_b
         { "id": "anthropic/claude-opus-4.8", "pricing": { "inPerM": 5, "outPerM": 25 } },
         { "id": "openai/gpt-4o:extended", "pricing": { "inPerM": 9, "outPerM": 99 } },
         { "id": "openai/gpt-4o", "pricing": { "inPerM": 2.5, "outPerM": 10 } },
+        { "id": "openai/gpt-4.1", "context": 1047576, "pricing": { "inPerM": 2.0, "outPerM": 8.0 } },
         { "id": "google/gemini-3.1-pro-preview", "pricing": { "inPerM": 2, "outPerM": 12 } },
         { "id": "mistralai/mistral-large", "pricing": { "inPerM": 2, "outPerM": 6 } }, // vendor not mapped to a native provider
         { "id": "deepseek/deepseek-chat", "pricing": null }, // an entry without pricing
@@ -36,11 +37,14 @@ fn the_reference_list_maps_vendors_to_providers_normalizes_ids_and_prefers_the_b
     assert_eq!(lookup_reference_price(list, "claude", "claude-opus-4-8-20260101"), price(5.0, 25.0));
     // The base listing wins over a ":variant" even when the variant came first
     assert_eq!(lookup_reference_price(list, "openai", "gpt-4o"), price(2.5, 10.0));
+    // Hyphenated "-YYYY-MM-DD" OpenAI dated snapshots normalize onto the base listing too
+    assert_eq!(lookup_reference_price(list, "openai", "gpt-4.1-2025-04-14"), price(2.0, 8.0));
+    assert_eq!(lookup_reference_context(list, "openai", "gpt-4.1-2025-04-14"), Some(json!(1047576)));
     assert_eq!(lookup_reference_price(list, "gemini", "gemini-3.1-pro-preview"), price(2.0, 12.0));
     // Unmapped vendors and priceless entries stay out of the list
     assert_eq!(lookup_reference_price(list, "deepseek", "deepseek-chat"), None);
     assert!(!built.contains_key("kimi|mistral-large"));
-    assert_eq!(built.len(), 3);
+    assert_eq!(built.len(), 4);
     assert_eq!(lookup_reference_price(None, "openai", "gpt-4o"), None);
 }
 

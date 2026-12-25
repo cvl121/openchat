@@ -49,3 +49,22 @@ fn a_word_is_found_inside_a_longer_one_in_scripts_without_spaces() {
     env.sync();
     assert!(env.search("รหัสผ่าน").iter().any(|h| h.file == thai));
 }
+
+#[test]
+fn decomposed_nfd_japanese_voiced_kana_and_hangul_match_and_preserve_original_text() {
+    let env = Env::new();
+    // NFD "か\u{3099}き" ("がき") and NFD Hangul Jamo "\u{1100}\u{1161}\u{11ab}\u{1100}\u{1175}" ("간기")
+    let nfd_ja = "庭のか\u{3099}きの木が実をつけました。";
+    let file_ja = env.conversation(&[user("庭の木はどうなりましたか"), reply(nfd_ja)], "");
+    let nfd_ko = "문서 \u{1100}\u{1161}\u{11ab}\u{1100}\u{1175} 보관은 금고에 합니다.";
+    let file_ko = env.conversation(&[user("보관 위치"), reply(nfd_ko)], "");
+    env.sync();
+
+    let hits_ja = env.search("がき 実");
+    assert!(hits_ja.iter().any(|h| h.file == file_ja && h.text == nfd_ja), "{hits_ja:?}");
+    let hits_ja_nfd = env.search("か\u{3099}き 実");
+    assert!(hits_ja_nfd.iter().any(|h| h.file == file_ja && h.text == nfd_ja), "{hits_ja_nfd:?}");
+
+    let hits_ko = env.search("간기 금고");
+    assert!(hits_ko.iter().any(|h| h.file == file_ko && h.text == nfd_ko), "{hits_ko:?}");
+}

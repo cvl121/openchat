@@ -31,10 +31,16 @@ pub async fn updates_download(app: AppHandle) -> CommandResult<()> {
 /// Put the downloaded update in place and restart into the new version.
 #[tauri::command]
 pub async fn updates_install(app: AppHandle, state: State<'_, AppState>) -> CommandResult<()> {
-    // The app is about to be replaced: what is being written lands first
-    // (for a bounded time, so a stuck write cannot block the update)
+    if state.downloaded_update.lock().unwrap().is_none() {
+        return Err(Error::new(t("errors.noUpdatePending")).into());
+    }
+    // Neither `update.install` on Windows nor `app.restart()` runs `RunEvent::Exit`, so flush
+    // pending settings and conversation writes and stop agents/memory before applying.
+    crate::window::flush_page(&app).await;
     let store = state.store.clone();
     let _ = tauri::async_runtime::spawn_blocking(move || store.flush_chat_writes(openchat_store::QUIT_FLUSH)).await;
+    state.agents.kill_all();
+    state.memory.close();
     if !updates::apply_downloaded(&app)? {
         return Err(Error::new(t("errors.noUpdatePending")).into());
     }

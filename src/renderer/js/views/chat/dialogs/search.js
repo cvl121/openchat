@@ -6,6 +6,7 @@
 import { hooks, showChatView } from '../session.js';
 import { activateOnEnter, clear, el, escapeHtml } from '../../../util.js';
 import { modal } from '../../../dialogs.js';
+import { toast } from '../../../toast.js';
 import { foldText } from '../../../../../shared/text.js';
 import { openConversation } from '../conversations.js';
 import { state } from '../../../state.js';
@@ -83,7 +84,11 @@ export function openSearch(initialQuery = '', initialScope = 'current') {
             // openConversation brings the chat view up; the jump only happens
             // if the conversation really got on screen
             overlay.close();
-            if (await openConversation(hit.file)) hooks.jumpToMessage(hit.index);
+            try {
+              if (await openConversation(hit.file)) hooks.jumpToMessage(hit.index);
+            } catch (err) {
+              toast(t('chat.openFailed', { name: hit.title || hit.file, msg: err.message }), 'error');
+            }
           })
         );
       }

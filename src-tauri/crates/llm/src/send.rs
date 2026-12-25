@@ -28,7 +28,7 @@ use crate::Llm;
 use crate::config::Config;
 use crate::error::{LlmError, LlmErrorKind};
 use crate::extract;
-use crate::js_compat::{display, number_from_str, str_of};
+use crate::js_compat::{display, number_from_str, number_or_zero, number_value, str_of};
 use crate::regex;
 use crate::request::{BuiltRequest, build_request};
 use crate::sse::{MAX_SSE_IMAGE_LINE_CHARS, MAX_SSE_LINE_CHARS, SseOptions, sse_events};
@@ -57,6 +57,9 @@ const MAX_RAW_ERROR_CHARS: usize = 500;
 
 // NovelAI answers with a zip of PNGs; a few images are a few tens of MB
 const MAX_ARCHIVE_BYTES: usize = 256 * 1024 * 1024;
+// Complete JSON replies, catalogs and balances are capped before parsing
+pub(crate) const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 // What OpenRouter answers when reasoning was set to off for a model that always reasons
 static REASONING_IS_MANDATORY: LazyLock<Regex> =
@@ -72,7 +75,7 @@ pub(crate) fn decode_body(bytes: &[u8]) -> String {
 /// What a failed response says went wrong, bounded: the provider's own message where its body
 /// has one, the start of the body otherwise. "" where the body could not be read.
 pub(crate) async fn read_error_body(response: Response) -> String {
-    let Ok(bytes) = response.into_bytes().await else { return String::new() };
+    let Ok(bytes) = read_body_capped(response, MAX_ERROR_BODY_BYTES).await else { return String::new() };
     let text = decode_body(&bytes);
     let Ok(parsed) = parse_json(&text) else { return truncate_chars(&text, MAX_RAW_ERROR_CHARS).to_owned() };
     // Gemini wraps some errors in a one-element array
@@ -92,7 +95,7 @@ pub(crate) async fn read_error_body(response: Response) -> String {
 }
 
 /// Read a response body into one buffer, refusing to buffer more than `max_bytes`.
-async fn read_body_capped(mut response: Response, max_bytes: usize) -> Result<Vec<u8>, LlmError> {
+pub(crate) async fn read_body_capped(mut response: Response, max_bytes: usize) -> Result<Vec<u8>, LlmError> {
     let mut all = Vec::new();
     while let Some(piece) = response.body.next().await {
         let piece = piece?;
@@ -297,11 +300,15 @@ async fn read_complete(
     out: &mut Delivery<'_>,
 ) -> Result<String, LlmError> {
     let status = response.status;
-    let bytes = watch.run(response.into_bytes()).await??;
+    let bytes = watch.run(read_body_capped(response, MAX_JSON_RESPONSE_BYTES)).await??;
     // A 200 with an unparseable body is a provider bug, not a transient
     // failure: surface it once instead of retrying the whole request.
-    let json = parse_json(&decode_body(&bytes))
+    let raw = decode_body(&bytes);
+    let json = parse_json(&raw)
         .map_err(|err| LlmError::new(provider_error(config, status, &format!("malformed JSON response: {err}"))).with_status(status))?;
+    if truthy(json.get("error")) {
+        return Err(stream_error(&json["error"], raw));
+    }
     if let Some(think) = extract::reasoning_complete(wire, &json) {
         out.reasoning(&think);
     }
@@ -365,8 +372,19 @@ async fn read_stream(
         if let Some(reason) = extract::finish_reason(wire, &json) {
             finish_reason = Some(reason.clone());
         }
-        if let Some(reported) = extract::usage(wire, &json) {
-            usage.get_or_insert_default().extend(reported);
+        if let Some(mut reported) = extract::usage(wire, &json) {
+            let acc = usage.get_or_insert_default();
+            if wire == Wire::Claude && reported.contains_key("inTokens") {
+                let mut total = number_or_zero(reported.get("inTokens"));
+                if !reported.contains_key("cachedTokens") {
+                    total += number_or_zero(acc.get("cachedTokens"));
+                }
+                if !reported.contains_key("cacheWriteTokens") {
+                    total += number_or_zero(acc.get("cacheWriteTokens"));
+                }
+                reported.insert("inTokens".to_owned(), number_value(total));
+            }
+            acc.extend(reported);
         }
     }
     if truthy(finish_reason.as_ref()) {

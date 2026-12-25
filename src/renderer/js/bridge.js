@@ -80,36 +80,63 @@ const EVENTS = [
   'app:beforeClose',
 ];
 
+// A streamed reply ends with one `llm:done` or `llm:error` event, and with
+// the command's own answer. Multiplexing all page subscribers over one Tauri
+// listener per channel guarantees every page handler runs synchronously
+// before `replyEnded` resolves `send()`.
+const channelListeners = new Map(); // channel -> Set<(payload) => void>
+const channelAttached = new Set(); // channels with an active Tauri listener
+const replyEnded = new Map(); // requestId -> () => void
+
+function ensureChannel(channel) {
+  if (channelAttached.has(channel)) return;
+  channelAttached.add(channel);
+  listen(channel, (event) => {
+    const callbacks = channelListeners.get(channel);
+    if (callbacks) {
+      for (const cb of [...callbacks]) {
+        try {
+          cb(event.payload);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+    }
+    if (channel === 'llm:done' || channel === 'llm:error') {
+      const id = event.payload?.requestId;
+      const done = replyEnded.get(id);
+      if (done) {
+        replyEnded.delete(id);
+        done();
+      }
+    }
+  });
+}
+
+for (const channel of ['llm:done', 'llm:error']) ensureChannel(channel);
+
 /** Call `callback(payload)` for every event on `channel`. Returns the function that stops it. */
 function on(channel, callback) {
   if (!EVENTS.includes(channel)) throw new Error(`Unknown channel: ${channel}`);
-  let stop = null;
-  let stopped = false;
-  listen(channel, (event) => callback(event.payload)).then((unlisten) => {
-    if (stopped) unlisten();
-    else stop = unlisten;
-  });
+  ensureChannel(channel);
+  let callbacks = channelListeners.get(channel);
+  if (!callbacks) {
+    callbacks = new Set();
+    channelListeners.set(channel, callbacks);
+  }
+  callbacks.add(callback);
   return () => {
-    stopped = true;
-    stop?.();
+    callbacks.delete(callback);
   };
 }
 
-// A streamed reply ends with one `llm:done` or `llm:error` event, and with
-// the command's own answer. The two travel separately; the page's code counts
-// on having seen the event by the time send() settles. These listeners are
-// registered before any of the page's, so they run first, and what waits on
-// `ended` continues after the page's own listeners have been called.
-const replyEnded = new Map(); // requestId -> () => void
-for (const channel of ['llm:done', 'llm:error']) {
-  listen(channel, (event) => {
-    const id = event.payload?.requestId;
-    replyEnded.get(id)?.();
-    replyEnded.delete(id);
-  });
-}
-
 async function send(requestId, messages, config) {
+  if (typeof requestId !== 'string' || !requestId) {
+    throw new Error('llm:send requires a string requestId');
+  }
+  if (replyEnded.has(requestId)) {
+    throw new Error(`llm:send: request ${requestId} is already active`);
+  }
   const ended = new Promise((resolve) => replyEnded.set(requestId, resolve));
   let outcome;
   try {

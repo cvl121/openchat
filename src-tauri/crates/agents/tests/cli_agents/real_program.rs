@@ -99,4 +99,32 @@ async fn a_real_program_that_is_stopped_is_ended() {
         assert!(asked.elapsed() < Duration::from_secs(2), "the program is still running");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+
+    // A non-exec child process spawned inside the agent's process group is also terminated cleanly
+    write_program(&bench.bin, "claude", "#!/bin/sh\n/bin/sleep 30 &\nchild=$!\necho $child > child_pid\nwait $child\n");
+    let cancel_tree = CancellationToken::new();
+    let pending_tree = {
+        let (agents, cancel) = (agents.clone(), cancel_tree.clone());
+        tokio::spawn(async move {
+            let (callbacks, _) = watching();
+            agents.send_message(hi().as_array().unwrap(), &json!({ "provider": "claude-code" }), &callbacks, &cancel).await
+        })
+    };
+    let child_pid_file = bench.workspace().join("child_pid");
+    let child_pid = loop {
+        match std::fs::read_to_string(&child_pid_file) {
+            Ok(pid) if pid.ends_with('\n') => break pid.trim().to_owned(),
+            _ => tokio::time::sleep(Duration::from_millis(10)).await,
+        }
+    };
+    let child_running =
+        || std::process::Command::new("kill").args(["-0", &child_pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
+    assert!(child_running());
+    cancel_tree.cancel();
+    assert_eq!(pending_tree.await.unwrap(), Err(SendError::Stopped));
+    let asked_tree = std::time::Instant::now();
+    while child_running() {
+        assert!(asked_tree.elapsed() < Duration::from_secs(2), "grandchild process was orphaned");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }

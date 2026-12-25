@@ -33,6 +33,7 @@ import {
   showAlternative,
   hasNewAttachments,
   lastAssistantIndex,
+  lastTurnMessage,
 } from '../../messages.js';
 import { t } from '../../../../shared/i18n.js';
 import { truncateChars } from '../../../../shared/text.js';
@@ -42,11 +43,17 @@ import {
   newMessages,
   clearDraft,
   imageModeOn,
+  isImageMode,
   attachmentsFor,
   takeAttachments,
+  waitForUploads,
+  sendPending,
+  holdSend,
+  releaseSend,
   setNotice,
   patchNotice,
   currentNotice,
+  currentConvKey,
   isCurrentConversation,
   isDeleted,
   isOnScreen,
@@ -201,6 +208,8 @@ async function onDone({ requestId, finishReason, usage }) {
       prevMes: run.prevMes,
       prevDate: run.prevDate,
       prevSources: run.prevSources,
+      prevAttachments: run.prevAttachments,
+      prevCost: run.prevCost,
     });
     // The reroute may have bailed before sending (e.g. no image key):
     // nothing will ever finish this message, so clear the phantom
@@ -215,7 +224,10 @@ async function onDone({ requestId, finishReason, usage }) {
     }
     return;
   } else if (action === 'hint') {
-    setNotice(run.file, { error: imageHintMessage() });
+    if (msg) setShownText(msg, msg.mes.slice(0, run.baseLength ?? 0));
+    setNotice(run.file, { finishReason: null, error: imageHintMessage() });
+    await finishGeneration(run, { failed: true });
+    return;
   }
   // Nothing came back and the token limit is not why (that has its own
   // notice above): say so, and take it for a failed attempt. A blank reply
@@ -434,28 +446,53 @@ export function replyCost({ provider, model, usage, promptTokens, newText, prici
 function undoEmptyAttempt(
   msg,
   chat,
-  { pushedSwipe = false, prevMes = null, prevDate = null, prevSources = undefined, baseAttachments = 0, baseLength = 0 } = {}
+  {
+    pushedSwipe = false,
+    prevMes = null,
+    prevDate = null,
+    prevSources = undefined,
+    prevAttachments = undefined,
+    prevCost = undefined,
+    baseAttachments = 0,
+    baseLength = 0,
+  } = {}
 ) {
   // Images count only when THIS attempt added them: the ones a regenerated
   // or swiped message already carried say nothing about the new attempt,
   // and taking them for output would leave its text cleared for good.
   if (msg.mes.slice(baseLength).trim() || hasNewAttachments(msg, baseAttachments)) return false;
-  const restoreSources = () => {
+  const restoreMetadata = () => {
     if (prevSources !== undefined) {
       msg.extra = msg.extra ?? {};
       msg.extra.sources = prevSources;
     } else if (msg.extra?.sources) {
       delete msg.extra.sources;
     }
+    if (prevAttachments !== undefined) {
+      if (prevAttachments) {
+        msg.extra = msg.extra ?? {};
+        msg.extra.attachments = prevAttachments;
+      } else if (msg.extra?.attachments) {
+        delete msg.extra.attachments;
+      }
+    }
+    if (prevCost !== undefined) {
+      if (prevCost) {
+        msg.extra = msg.extra ?? {};
+        msg.extra.cost = prevCost;
+      } else if (msg.extra?.cost) {
+        delete msg.extra.cost;
+      }
+    }
   };
   if (pushedSwipe && msg.swipes && msg.swipes.length > 1) {
     dropLastAlternative(msg);
     if (prevDate) msg.send_date = prevDate;
-    restoreSources();
+    restoreMetadata();
   } else if (prevMes != null) {
     setShownText(msg, prevMes);
     if (prevDate) msg.send_date = prevDate;
-    restoreSources();
+    restoreMetadata();
   } else {
     const at = chat.messages.indexOf(msg);
     if (at !== -1) chat.messages.splice(at, 1);
@@ -471,23 +508,11 @@ const BLOCKED_REASONS = new Set([
   'refusal', 'content_filter', 'SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'RECITATION', 'SPII', 'IMAGE_SAFETY',
 ]);
 
-// Conversations currently persisting a send/edit before generateResponse
-// registers a run, preventing double-Enter / double-click races on the file.
-const pendingSends = new Set(); // convKey
+export { sendPending, holdSend, releaseSend };
 
-/** Whether a send or an edit of the conversation `key` is being saved, ahead of its run. */
-export function sendPending(key) {
-  return pendingSends.has(key);
-}
-
-/** Mark the conversation `key` as saving a send or an edit. The caller releases it in a `finally`. */
-export function holdSend(key) {
-  pendingSends.add(key);
-}
-
-/** The save of the conversation `key` is over, whichever way it went. */
-export function releaseSend(key) {
-  pendingSends.delete(key);
+/** Whether the conversation on screen is generating or saving a send/edit ahead of its run. */
+function isCurrentChatBusy() {
+  return isCurrentChatGenerating() || sendPending(currentConvKey());
 }
 
 /**
@@ -501,18 +526,22 @@ export function releaseSend(key) {
  * conversation is generating or a send in it is still being saved.
  */
 export async function sendMessage() {
-  if (isCurrentChatGenerating() || !state.currentChat) return;
+  if (isCurrentChatBusy() || !state.currentChat) return;
   // Pin the conversation now: every await below is a chance for the user to
   // switch chats, and the reply must land where the message was sent.
   let chat = state.currentChat;
   const key = convKey(chat.file);
-  if (pendingSends.has(key) || runFor(chat.file)) return;
+  if (sendPending(key) || runFor(chat.file)) return;
+  // If an image/file was just pasted or dropped, wait for it to finish staging
+  await waitForUploads(chat.file);
+  if (isDeleted(chat.file) || sendPending(key) || runFor(chat.file)) return;
+  if (isCurrentConversation(chat.file) && state.currentChat !== chat) chat = state.currentChat;
   // The image toggle routes this turn to the image model
   const useImage = imageModeOn(key) && imageGenAvailable();
   const input = document.getElementById('chat-input');
   const text = input?.value.trim() ?? '';
   const attachments = attachmentsFor(chat.file);
-  const lastIsUser = chat.messages.at(-1)?.is_user;
+  const lastIsUser = !!lastTurnMessage(chat)?.is_user;
   if (useImage && !text && !attachments.length) {
     toast(t('chat.describeImage'), 'error');
     return;
@@ -520,7 +549,7 @@ export async function sendMessage() {
   // Empty input only allowed to continue after a user msg
   if (!text && !attachments.length && !lastIsUser) return;
 
-  pendingSends.add(key);
+  holdSend(key);
   try {
     if (text || attachments.length) {
       pushUndo();
@@ -554,7 +583,7 @@ export async function sendMessage() {
     if (isCurrentConversation(chat.file) && state.currentChat !== chat) chat = state.currentChat;
     await generateResponse({ chat, ...(useImage ? { configOverride: imageApiConfig() } : {}) });
   } finally {
-    pendingSends.delete(key);
+    releaseSend(key);
   }
 }
 
@@ -607,6 +636,8 @@ export async function generateResponse({
   prevMes = null,
   prevDate = null,
   prevSources = undefined,
+  prevAttachments = undefined,
+  prevCost = undefined,
   // The message being continued keeps its text as the final turn (a prefill)
   continuation = false,
 } = {}) {
@@ -621,7 +652,16 @@ export async function generateResponse({
   const baseAttachments = intoMessage?.extra?.attachments?.length ?? 0;
   const baseLength = continuation ? (intoMessage?.mes?.length ?? 0) : 0;
   const savedSources = prevSources !== undefined ? prevSources : intoMessage?.extra?.sources;
-  const undoHints = { pushedSwipe, prevMes, prevDate, prevSources: savedSources, baseAttachments, baseLength };
+  const undoHints = {
+    pushedSwipe,
+    prevMes,
+    prevDate,
+    prevSources: savedSources,
+    prevAttachments,
+    prevCost,
+    baseAttachments,
+    baseLength,
+  };
 
   if (missingKey(config)) {
     setNotice(chat.file, { error: t('chat.noKeyError', { label: PROVIDERS[config.provider].label }) });
@@ -645,6 +685,8 @@ export async function generateResponse({
     prevMes,
     prevDate,
     prevSources: savedSources,
+    prevAttachments,
+    prevCost,
     baseAttachments,
     baseLength,
     provider: config.provider,
@@ -757,14 +799,14 @@ export function stopGeneration(chat = state.currentChat) {
  * image turn.
  */
 export async function retryLast() {
-  if (isCurrentChatGenerating()) return;
+  if (isCurrentChatBusy() || !state.currentChat) return;
   const notice = currentNotice();
   patchNotice(state.currentChat, { error: null });
-  // A failed image turn retries against the image model, not the chat model —
-  // with the image settings as they are NOW (see generateResponse)
-  const configOverride = notice.imageTurn && imageGenAvailable() ? imageApiConfig() : undefined;
-  const messages = state.currentChat?.messages ?? [];
-  if (messages.at(-1)?.is_user) await generateResponse({ configOverride });
+  // A failed image turn (or turning on image mode after an image hint) retries
+  // against the image model, not the chat model — with the image settings as
+  // they are NOW (see generateResponse)
+  const configOverride = (notice.imageTurn || isImageMode()) && imageGenAvailable() ? imageApiConfig() : undefined;
+  if (lastTurnMessage(state.currentChat)?.is_user) await generateResponse({ configOverride });
   else await regenerateLast({ configOverride });
 }
 
@@ -773,26 +815,40 @@ export async function retryLast() {
  * cleared and written again, in the alternative that is showing). When the
  * newest message is the user's, write the reply it is still waiting for.
  */
-export async function regenerateLast({ chat = state.currentChat, configOverride = null } = {}) {
+export async function regenerateLast({ chat = state.currentChat, configOverride = null, recordUndo = true } = {}) {
   if (!chat || isDeleted(chat.file) || runFor(chat.file)) return;
+  if (recordUndo && sendPending(convKey(chat.file))) return;
   // The newest message is the user's and has no reply yet (it was stopped or
   // failed before any text): "regenerate" means write that reply. Rewriting
   // the last assistant message instead would replace an older, finished reply
   // and leave the user's newest message unanswered below it.
-  if (chat.messages.at(-1)?.is_user) {
+  if (lastTurnMessage(chat)?.is_user) {
     await generateResponse({ chat, configOverride });
     return;
   }
   const idx = lastAssistantIndex(chat);
   if (idx < 0) return;
-  if (chat === state.currentChat) pushUndo();
+  if (recordUndo && chat === state.currentChat) pushUndo();
   const msg = chat.messages[idx];
   reroutedMessages.delete(msg);
   const prevMes = msg.mes;
   const prevDate = msg.send_date;
+  const prevAttachments = msg.extra?.attachments ? structuredClone(msg.extra.attachments) : null;
+  const prevCost = msg.extra?.cost ? structuredClone(msg.extra.cost) : null;
+  if (msg.extra?.attachments) delete msg.extra.attachments;
+  if (msg.extra?.cost) delete msg.extra.cost;
   setShownText(msg, '');
   msg.send_date = nowISO();
-  await generateResponse({ historyUpTo: idx, intoMessage: msg, configOverride, chat, prevMes, prevDate });
+  await generateResponse({
+    historyUpTo: idx,
+    intoMessage: msg,
+    configOverride,
+    chat,
+    prevMes,
+    prevDate,
+    prevAttachments,
+    prevCost,
+  });
 }
 
 /**
@@ -801,7 +857,7 @@ export async function regenerateLast({ chat = state.currentChat, configOverride 
  * support it) and new tokens are appended to it in place.
  */
 export async function continueLast() {
-  if (isCurrentChatGenerating()) return;
+  if (isCurrentChatBusy() || !state.currentChat) return;
   const idx = lastAssistantIndex(state.currentChat);
   if (idx < 0) return;
   pushUndo();
@@ -819,7 +875,7 @@ export async function continueLast() {
  * for an alternative: `msg.swipes`, `msg.swipe_id`.)
  */
 export async function swipeAt(idx, direction) {
-  if (idx < 0 || isCurrentChatGenerating()) return;
+  if (idx < 0 || isCurrentChatBusy() || !state.currentChat) return;
   const msg = state.currentChat.messages[idx];
   if (!msg || msg.is_user) return;
   ensureAlternatives(msg);

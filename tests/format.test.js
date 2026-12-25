@@ -22,10 +22,15 @@ test('a title taken from the last message is one line of plain text: Markdown st
   assert.equal(fromPreview('![a chart](https://example.com/c.png)'), 'a chart');
 });
 
-test('formatUSD: cents from ten cents up, two significant digits below', () => {
+test('formatUSD: cents from ten cents up, two significant digits below, never scientific notation', () => {
   assert.equal(formatUSD(1.239), '$1.24');
   assert.equal(formatUSD(0.1), '$0.10');
   assert.equal(formatUSD(0.0031), '$0.0031');
+  assert.equal(formatUSD(0.000075), '$0.000075');
+  assert.equal(formatUSD(7.5e-7), '$0.00000075');
+  assert.equal(formatUSD(0), '$0.00');
+  assert.equal(formatUSD(-1), '$0.00');
+  assert.equal(formatUSD(NaN), '$0.00');
 });
 
 test('a model\'s price reads per million tokens, or "free"; a price that is not known is left out', () => {
@@ -66,6 +71,10 @@ test('messagesAsText: "name: text", a blank line between two messages', () => {
 test('relativeDate and formatTime: nothing for a value that is no date, "now" within the minute', () => {
   assert.equal(relativeDate('not a date'), '');
   assert.equal(formatTime('not a date'), '');
+  assert.equal(relativeDate(null), '');
+  assert.equal(formatTime(null), '');
+  assert.equal(relativeDate(''), '');
+  assert.equal(formatTime(''), '');
   assert.equal(relativeDate(new Date().toISOString()), 'now');
   assert.equal(relativeDate(Date.now() - 20_000), 'now');
   assert.notEqual(formatTime('2026-08-11T08:30:00.000Z'), '');

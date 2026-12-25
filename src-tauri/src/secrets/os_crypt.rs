@@ -75,6 +75,13 @@ fn open_mac(password: &[u8], bytes: &[u8]) -> Result<String, String> {
     open_cbc(password, 1003, data)
 }
 
+/// Decrypt a pre-0.10 keyless Linux `v10` blob directly (used when upgrading a Linux install
+/// that has no Secret Service daemon).
+pub fn open_unkeyed_linux(blob: &str) -> Result<String, String> {
+    let bytes = BASE64.decode(blob.trim()).map_err(|_| "not a key blob".to_owned())?;
+    open_linux(&bytes)
+}
+
 /// A blob from Linux where no keyring was in use: `v10`, with os_crypt's fixed password.
 /// (`v11`, keyed from the desktop's keyring by a name only Chromium's own lookup finds, is not
 /// read: the user is asked for the keys again, through the same path as any blob that no
@@ -112,14 +119,22 @@ fn windows_key(data_dir: &Path) -> Result<[u8; 32], String> {
     let encoded = state["os_crypt"]["encrypted_key"].as_str().ok_or("Local State holds no key")?;
     let wrapped = BASE64.decode(encoded).map_err(|err| format!("Local State: {err}"))?;
     let wrapped = wrapped.strip_prefix(b"DPAPI").ok_or("Local State holds no key of this kind")?;
-    let input = CRYPT_INTEGER_BLOB { cbData: wrapped.len() as u32, pbData: wrapped.as_ptr() as *mut u8 };
+    let cb = u32::try_from(wrapped.len()).map_err(|_| "Local State holds a key of another size".to_owned())?;
+    let input = CRYPT_INTEGER_BLOB { cbData: cb, pbData: wrapped.as_ptr().cast_mut() };
     let mut output = CRYPT_INTEGER_BLOB::default();
     // SAFETY: `input` points at `wrapped`, which outlives the call; `output`
-    // is filled by the call with memory that is copied and then freed here.
+    // is filled by the call with memory that is copied (when non-null) and
+    // then freed here.
     let key = unsafe {
         CryptUnprotectData(&input, None, None, None, None, 0, &mut output).map_err(|err| err.to_string())?;
-        let key = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
-        let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        let key = if output.pbData.is_null() || output.cbData == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec()
+        };
+        if !output.pbData.is_null() {
+            let _ = LocalFree(Some(HLOCAL(output.pbData.cast())));
+        }
         key
     };
     key.try_into().map_err(|_| "Local State holds a key of another size".to_owned())

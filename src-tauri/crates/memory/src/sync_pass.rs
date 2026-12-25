@@ -53,11 +53,7 @@ impl Inner {
                 return Err(IndexError::closed());
             }
             let indexed = self.database(&mut db).and_then(|conn| {
-                if is_chat {
-                    index_chat(conn, &self.data, &listed.file, listed.stat)
-                } else {
-                    index_document(conn, &self.data, &listed.file, listed.stat)
-                }
+                if is_chat { index_chat(conn, &self.data, &listed.file) } else { index_document(conn, &self.data, &listed.file) }
             });
             match indexed {
                 Ok(true) => changed += 1,

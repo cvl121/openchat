@@ -187,25 +187,38 @@ impl OpenRouterAuth {
         F: FnOnce(String) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        self.cancel_sign_in();
-
         let PkcePair { verifier, challenge } = pkce_pair()?;
         let state = random_token(16)?;
         let cancel = CancellationToken::new();
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        *lock(&self.active) = Some(Active { id, cancel: cancel.clone() });
+        if let Some(previous) = lock(&self.active).replace(Active { id, cancel: cancel.clone() }) {
+            previous.cancel.cancel();
+        }
         let _forget = Forget { auth: self, id };
         let cancelled = || Error::new(t!("errors.signInCancelled"));
 
-        // The servers are closed when this function is left, whichever way
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let port = v4.local_addr()?.port();
-        if cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        // "localhost" resolves to ::1 first on some systems; answer there too
-        // when the machine has IPv6 loopback and the port is free on it
-        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await.ok();
+        // The servers are closed when this function is left, whichever way.
+        // "localhost" resolves to ::1 first on many systems: if another local process already
+        // holds that port on ::1, pick another ephemeral port rather than leaving ::1 bound by
+        // someone else.
+        let mut attempts = 0u8;
+        let (v4, port, v6) = loop {
+            let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let port = v4.local_addr()?.port();
+            if cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            match TcpListener::bind((Ipv6Addr::LOCALHOST, port)).await {
+                Ok(v6) => break (v4, port, Some(v6)),
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse && attempts < 16 => {
+                    attempts += 1;
+                    drop(v4);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => return Err(err.into()),
+                // IPv6 loopback is disabled or unavailable on this system: IPv4 alone serves
+                Err(_) => break (v4, port, None),
+            }
+        };
         if cancel.is_cancelled() {
             return Err(cancelled());
         }

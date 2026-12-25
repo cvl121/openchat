@@ -5,8 +5,31 @@
 //! `openchat_core::data_folder`; this module only decides where it is.
 
 use openchat_core::APP_NAME;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
+
+/// Extract `--user-data-dir=<folder>` or `--user-data-dir <folder>` from an argument iterator,
+/// operating on raw OS strings so non-UTF-8 arguments elsewhere on the command line cannot
+/// panic startup, and ignoring empty values (`""`) so they never resolve to the working
+/// directory.
+fn parse_arguments<I: IntoIterator<Item = OsString>>(args: I) -> Option<PathBuf> {
+    let mut args = args.into_iter().skip(1);
+    let prefix = "--user-data-dir=";
+    while let Some(arg) = args.next() {
+        if arg == OsStr::new("--user-data-dir") {
+            return args.next().filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        }
+        let raw = arg.as_encoded_bytes();
+        if let Some(rest) = raw.strip_prefix(prefix.as_bytes()) {
+            // SAFETY: `prefix` is ASCII (`--user-data-dir=`), which is a valid boundary in
+            // OsStr's platform-specific encoding.
+            let dir = unsafe { OsStr::from_encoded_bytes_unchecked(rest) };
+            return (!dir.is_empty()).then(|| PathBuf::from(dir));
+        }
+    }
+    None
+}
 
 /// The folder named on the command line, if one is: `--user-data-dir=<folder>`, or
 /// `--user-data-dir <folder>`. The flag names the data folder. With it the app runs on that
@@ -14,16 +37,7 @@ use tauri::Manager;
 /// a throwaway one, and how a developer tries something without touching real conversations
 /// (`npm start -- -- --user-data-dir=<folder>`).
 pub fn from_arguments() -> Option<PathBuf> {
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        if let Some(dir) = arg.strip_prefix("--user-data-dir=") {
-            return (!dir.is_empty()).then(|| PathBuf::from(dir));
-        }
-        if arg == "--user-data-dir" {
-            return args.next().map(PathBuf::from);
-        }
-    }
-    None
+    parse_arguments(std::env::args_os())
 }
 
 /// The user's data folder: the system's configuration directory, plus the app's name.
@@ -61,7 +75,25 @@ pub fn lock(dir: &Path) -> bool {
         return true;
     };
     let locked = file.try_lock().is_ok();
-    // Kept open for as long as the process lives
-    std::mem::forget(file);
+    if locked {
+        // Kept open for as long as the process lives
+        std::mem::forget(file);
+    }
     locked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_custom_data_dir_without_panicking_or_accepting_empty_paths() {
+        let parse = |items: &[&str]| parse_arguments(items.iter().map(OsString::from));
+        assert_eq!(parse(&["openchat"]), None);
+        assert_eq!(parse(&["openchat", "--user-data-dir=/tmp/oc"]), Some(PathBuf::from("/tmp/oc")));
+        assert_eq!(parse(&["openchat", "--user-data-dir", "/tmp/oc"]), Some(PathBuf::from("/tmp/oc")));
+        assert_eq!(parse(&["openchat", "--user-data-dir="]), None);
+        assert_eq!(parse(&["openchat", "--user-data-dir", ""]), None);
+        assert_eq!(parse(&["openchat", "--user-data-dir"]), None);
+    }
 }

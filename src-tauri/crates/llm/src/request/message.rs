@@ -42,8 +42,8 @@ pub(super) fn images(message: &Value) -> &[Value] {
 }
 
 /// The images of a message that are base64 data URLs, as (MIME type, base64).
-pub(super) fn image_data(message: &Value) -> impl Iterator<Item = (&str, &str)> {
-    images(message).iter().filter_map(|url| parse_data_url(str_of(Some(url))))
+pub(super) fn image_data(message: &Value) -> Vec<(&str, &str)> {
+    images(message).iter().filter_map(|url| parse_data_url(str_of(Some(url)))).collect()
 }
 
 /// The base64 of an attached PDF.

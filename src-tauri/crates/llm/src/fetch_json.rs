@@ -3,7 +3,7 @@
 
 use crate::Llm;
 use crate::error::LlmError;
-use crate::send::{decode_body, read_error_body};
+use crate::send::{MAX_JSON_RESPONSE_BYTES, decode_body, read_body_capped, read_error_body};
 use openchat_core::http::Request;
 use openchat_core::js_compat::parse_json;
 use serde_json::Value;
@@ -39,7 +39,7 @@ impl Llm {
                 let message = error_for.map_or_else(|| format!("HTTP {status}"), |error_for| error_for(status));
                 return Err(LlmError::new(message).with_status(status).with_body(body));
             }
-            let bytes = response.into_bytes().await?;
+            let bytes = read_body_capped(response, MAX_JSON_RESPONSE_BYTES).await?;
             parse_json(&decode_body(&bytes)).map_err(|err| LlmError::malformed(err.to_string()))
         };
         tokio::time::timeout(LOOKUP_TIMEOUT, work).await.unwrap_or_else(|_| Err(LlmError::timed_out()))

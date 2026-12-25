@@ -26,7 +26,7 @@ static VENDOR_AND_MODEL: LazyLock<Regex> = LazyLock::new(|| regex(r"^~?([^/]+)/(
 static OPENAI_FAMILY: LazyLock<Regex> = LazyLock::new(|| regex(r"gpt|^o[0-9]"));
 static OPENAI_NOT_CHAT: LazyLock<Regex> =
     LazyLock::new(|| regex(r"audio|realtime|transcribe|tts|image|embedding|moderation|instruct|codex|deep-research|-pro(?:-|$)"));
-static OPENAI_REASONING_MODEL: LazyLock<Regex> = LazyLock::new(|| regex(r"^(o[0-9]|gpt-5)"));
+static OPENAI_REASONING_MODEL: LazyLock<Regex> = LazyLock::new(|| regex(r"^(o[0-9]|gpt-(?:[5-9]|[0-9]{2,}))"));
 static NOVELAI_V4_OR_LATER: LazyLock<Regex> = LazyLock::new(|| regex(r"^nai-diffusion-(?:[4-9]|[0-9]{2,})"));
 
 /// (major, minor) of a `claude-<family>-<major>[-<minor>]` id, or `None` for older naming.
@@ -76,16 +76,16 @@ pub fn openrouter_claude_rejects_sampling(model: &str) -> bool {
 }
 
 /// Whether an OpenRouter id names a model of Anthropic's ("anthropic/…", "~anthropic/…"). Those
-/// cache a prompt only up to a breakpoint the request marks (see `request/openai.rs`). The id is
-/// matched as written, in lower case as OpenRouter lists it.
+/// cache a prompt only up to a breakpoint the request marks (see `request/openai.rs`).
 pub(crate) fn is_openrouter_anthropic(model: &str) -> bool {
-    OPENROUTER_ANTHROPIC_PREFIX.is_match(model)
+    OPENROUTER_ANTHROPIC_PREFIX.is_match(&model.to_lowercase())
 }
 
 /// Whether the model continues a trailing assistant message in place (a prefill), which is how
-/// "Continue" resumes a reply cut off at the token limit. Claude 4.6 and later answer a prefill
-/// with a 400, and OpenAI's chat models start a fresh reply instead of continuing; both get the
-/// partial reply followed by a user turn asking for the rest (`request::with_continuation`).
+/// "Continue" resumes a reply cut off at the token limit. Claude 4.6+, Gemini, and OpenAI's
+/// chat models either reject a trailing assistant/model turn with a 400 or start a fresh reply
+/// instead of continuing; they get the partial reply followed by a user turn asking for the
+/// rest (`request::with_continuation`).
 ///
 /// `provider` is a provider id and `model` the id as that provider spells it; a provider or a
 /// model no rule knows takes a prefill.
@@ -93,9 +93,9 @@ pub fn accepts_prefill(provider: &str, model: &str) -> bool {
     let model = model.to_lowercase();
     match provider {
         "claude" => !claude_rejects_prefill(&model),
-        "openai" => false,
-        "openrouter" => match VENDOR_AND_MODEL.captures(&model) {
-            Some(found) if &found[1] == "openai" => false,
+        "openai" | "gemini" => false,
+        "openrouter" | "nanogpt" => match VENDOR_AND_MODEL.captures(&model) {
+            Some(found) if matches!(&found[1], "openai" | "google") => false,
             Some(found) if &found[1] == "anthropic" => !(LATEST_ALIAS.is_match(&found[2]) || claude_rejects_prefill(&found[2])),
             _ => true,
         },
@@ -112,16 +112,15 @@ pub fn is_openai_chat_model(id: &str) -> bool {
     OPENAI_FAMILY.is_match(&name) && !OPENAI_NOT_CHAT.is_match(&name)
 }
 
-/// Whether an OpenAI id names a reasoning model (the o-series, gpt-5). Those take
+/// Whether an OpenAI id names a reasoning model (the o-series, gpt-5+). Those take
 /// `max_completion_tokens` in place of `max_tokens` and reject non-default sampling parameters.
-/// The id is matched as written, in lower case as OpenAI lists it.
 pub(crate) fn is_openai_reasoning_model(model: &str) -> bool {
-    OPENAI_REASONING_MODEL.is_match(model)
+    OPENAI_REASONING_MODEL.is_match(&model.to_lowercase())
 }
 
 /// Whether a NovelAI id names a V4 model or a later one ("nai-diffusion-4-5-full",
 /// "nai-diffusion-5-curated"). Those read the structured caption fields of a request and have
 /// their own preset of undesired content; V3 reads the flat prompt texts only.
 pub(crate) fn novelai_is_v4_or_later(model: &str) -> bool {
-    NOVELAI_V4_OR_LATER.is_match(model)
+    NOVELAI_V4_OR_LATER.is_match(&model.to_lowercase())
 }

@@ -83,7 +83,16 @@ export async function openLatestConversation() {
  * whether it is now on screen: a newer request to open something else wins.
  */
 export async function openConversation(file, token = nextSelection()) {
+  const prevView = state.view;
   state.view = 'chat';
+  // Re-opening the conversation that is already live in memory keeps its undo
+  // stack and session thinking blocks intact instead of reloading from disk.
+  if (isCurrentConversation(file) && state.currentChat && !isDeleted(file)) {
+    clearUnread(file);
+    if (prevView !== 'chat') hooks.renderChat();
+    hooks.renderSidebar();
+    return true;
+  }
   // A mid-stream run keeps its chat live in memory — reuse it so the reply
   // keeps streaming in place instead of loading the stale on-disk copy.
   const run = runFor(file);
@@ -95,9 +104,17 @@ export async function openConversation(file, token = nextSelection()) {
   if (!wasDeletedBefore && isDeleted(file)) return false;
   if (wasDeletedBefore) unmarkDeleted(file);
   if (!isLatestSelection(token) || state.view !== 'chat') return false;
+  const prevChat = state.currentChat;
+  const prevUndo = state.undoStack;
   setCurrentChat(loaded);
+  try {
+    hooks.renderChat({ scrollBottom: true });
+  } catch (err) {
+    state.currentChat = prevChat;
+    state.undoStack = prevUndo;
+    throw err;
+  }
   clearUnread(file);
-  hooks.renderChat({ scrollBottom: true });
   hooks.renderSidebar();
   return true;
 }
@@ -201,6 +218,12 @@ export async function renameConversation(file, title, { onlyIfTitle } = {}) {
   }
   chat.metadata.title = title;
   await persistChatMetadata(chat);
+  // If the user opened `file` concurrently while an off-screen load/persist was
+  // in flight, mirror the accepted rename onto the live in-memory copy too.
+  const active = live();
+  if (active && active !== chat && (onlyIfTitle === undefined || !active.metadata.title || active.metadata.title === onlyIfTitle)) {
+    active.metadata.title = title;
+  }
   await refreshConversations();
   if (isCurrentConversation(file) && state.view === 'chat') {
     // An open inline edit must survive the rename: patch the header only

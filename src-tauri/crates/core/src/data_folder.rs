@@ -134,8 +134,13 @@ impl DataFolder {
     /// folder would go to the trash where there is one, and fail to be deleted where there is
     /// none.
     pub fn remove_file(&self, full: &Path) -> io::Result<()> {
-        if !full.exists() {
-            return Ok(());
+        let meta = match fs::symlink_metadata(full) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        if meta.is_dir() {
+            return Err(io::Error::other("refusing to remove a directory"));
         }
         if let Some(trash) = &self.trash {
             // e.g. no trash on this filesystem: delete instead
@@ -357,5 +362,11 @@ mod tests {
         fs::write(&file, "x").unwrap();
         refusing.remove_file(&file).unwrap();
         assert!(!file.exists());
+
+        // A folder is never moved to the trash or deleted
+        let sub = dir.path().join("folder");
+        fs::create_dir_all(&sub).unwrap();
+        assert!(trashing.remove_file(&sub).is_err());
+        assert!(sub.is_dir());
     }
 }

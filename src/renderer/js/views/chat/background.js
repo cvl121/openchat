@@ -11,7 +11,7 @@ import { isCurrentChatGenerating, runFor } from '../../runs.js';
 import { completeFor, setOneShotParams } from './oneShot.js';
 import { estimateTokens } from '../../tokens.js';
 import { messagesAsText } from '../../format.js';
-import { hooks, inlineEditOpen, isCurrentConversation, isDeleted, isOnScreen } from './session.js';
+import { hooks, inlineEditOpen, isCurrentConversation, isDeleted, isOnScreen, sendPending } from './session.js';
 import { messageTokens } from './messageCache.js';
 import { persistChatMetadata } from './store.js';
 import { renameConversation } from './conversations.js';
@@ -104,7 +104,7 @@ export async function maybeCompressChat(chat) {
   const cfg = state.settings.chatCompression;
   if (!cfg?.enabled || compressing || !chat) return;
   if (isDeleted(chat.file)) return;
-  if (runFor(chat.file)) return; // never race the chat's own generation
+  if (runFor(chat.file) || sendPending(convKey(chat.file))) return; // never race the chat's own generation
   const threshold = Math.max(20, cfg.afterMessages ?? 60);
   const start = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const config = apiConfig(chat.metadata.model);
@@ -163,13 +163,13 @@ export async function maybeCompressChat(chat) {
     if (!text) return;
     // Deleted or generating while the summary was being written: never bring
     // a deleted chat back or race an active run on the same file.
-    if (isDeleted(chatRef.file) || runFor(chatRef.file)) return;
+    if (isDeleted(chatRef.file) || runFor(chatRef.file) || sendPending(convKey(chatRef.file))) return;
     // Resolve the authoritative chat object: if the chat is off-screen, reload
     // from disk so messages/edits/renames made during compression are kept.
     let target = isCurrentConversation(chatRef.file) ? state.currentChat : null;
     if (!target) {
       target = await window.tavern.chats.load(chatRef.file);
-      if (isDeleted(chatRef.file) || runFor(chatRef.file)) return;
+      if (isDeleted(chatRef.file) || runFor(chatRef.file) || sendPending(convKey(chatRef.file))) return;
       if (isCurrentConversation(chatRef.file)) target = state.currentChat;
     }
     // The summary stands in for messages [0, batchEnd) by index. If anything
@@ -177,11 +177,21 @@ export async function maybeCompressChat(chat) {
     // (a count check alone misses a delete that leaves enough messages), the
     // boundary would hide a message the summary never saw — drop this pass;
     // the next reply compresses again from the current state.
-    if ((target.metadata.summary?.upToIndex ?? 0) !== start) return;
-    if ((target.metadata.summary?.text ?? undefined) !== prior) return; // edited by hand meanwhile
-    if (!sliceTexts.every((mes, i) => target.messages[start + i]?.mes === mes)) return;
-    target.metadata.summary = { text, upToIndex: batchEnd };
+    const matchesRange = (c) =>
+      (c.metadata.summary?.upToIndex ?? 0) === start &&
+      (c.metadata.summary?.text ?? undefined) === prior &&
+      sliceTexts.every((mes, i) => c.messages[start + i]?.mes === mes);
+    if (!matchesRange(target)) return;
+    const nextSummary = { text, upToIndex: batchEnd };
+    target.metadata.summary = nextSummary;
     await persistChatMetadata(target);
+    // If the user opened `chatRef.file` while `chats.load` + `persistChatMetadata`
+    // were in flight, sync `state.currentChat.metadata.summary` so a later save
+    // does not overwrite the new summary with stale metadata.
+    if (isCurrentConversation(chatRef.file) && state.currentChat && state.currentChat !== target && matchesRange(state.currentChat)) {
+      state.currentChat.metadata.summary = nextSummary;
+      target = state.currentChat;
+    }
     devLog('INFO', `compressed ${batchEnd - start} messages into a ~${estimateTokens(text)}-token summary`);
     // Never rebuild over an open inline edit — the new count shows on the
     // next render (the edit's save/cancel triggers one).

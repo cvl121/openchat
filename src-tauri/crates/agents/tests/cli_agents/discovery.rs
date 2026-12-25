@@ -57,11 +57,24 @@ fn default_search_dirs_on_windows_adds_where_the_installers_put_them() {
         default_search_dirs(&env),
         [
             Path::new("H").join(".local").join("bin"),
+            Path::new("H").join(".bun").join("bin"),
+            Path::new("H").join(".volta").join("bin"),
+            Path::new("H").join("scoop").join("shims"),
             Path::new("L").join("Programs").join("claude"),
             Path::new("L").join("Programs").join("codex"),
+            Path::new("L").join("Programs").join("OpenAI").join("Codex").join("bin"),
+            Path::new("L").join("Microsoft").join("WinGet").join("Links"),
         ]
     );
-    assert_eq!(default_search_dirs(&SearchEnv { local_app_data: None, ..env.clone() }), [Path::new("H").join(".local").join("bin")]);
+    assert_eq!(
+        default_search_dirs(&SearchEnv { local_app_data: None, ..env.clone() }),
+        [
+            Path::new("H").join(".local").join("bin"),
+            Path::new("H").join(".bun").join("bin"),
+            Path::new("H").join(".volta").join("bin"),
+            Path::new("H").join("scoop").join("shims"),
+        ]
+    );
 }
 
 #[test]

@@ -49,3 +49,25 @@ fn a_conversation_removed_behind_the_apps_back_is_not_recalled() {
     env.sync();
     assert_eq!(env.status().conversations, 0);
 }
+
+#[test]
+fn editing_an_earlier_message_and_then_appending_still_purges_the_old_text() {
+    let env = Env::new();
+    let padding = "A long assistant reply exceeding sixty-four bytes so trailing bytes stay completely identical across edits.";
+    let file = env.conversation(&[user("The vault PIN is 4471."), reply(padding)], "");
+    env.sync();
+    assert!(!env.search("vault PIN 4471").is_empty());
+
+    // Same-length edit of message 0, followed immediately by an append before the next sync
+    env.rewrite(&file, &env.metadata(&file), &[user("The vault PIN is XXXX."), reply(padding)]);
+    // Even before sync catches up, same-size / grown file with altered prefix must not return stale hits
+    assert_eq!(env.search("vault PIN 4471").into_iter().filter(|h| h.file == file).count(), 0);
+    env.append(&file, &user("Another follow-up question."));
+    assert_eq!(env.search("vault PIN 4471").into_iter().filter(|h| h.file == file).count(), 0);
+
+    // After sync, the old text must be completely gone from the index and the new text searchable
+    env.sync();
+    assert!(env.search("4471").is_empty());
+    let hits = env.search("vault PIN XXXX");
+    assert!(hits.iter().any(|h| h.file == file && h.context.as_ref().is_some_and(|c| c.text.contains("XXXX"))));
+}

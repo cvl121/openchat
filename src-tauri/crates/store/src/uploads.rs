@@ -142,15 +142,17 @@ fn upload_kind(ext: &str) -> UploadKind {
     }
 }
 
-/// The bytes of base64 text, read leniently, because the text of a data URL comes from the
-/// page or from a provider and neither is held to one spelling: both alphabets, the
-/// usual one and the URL-safe one; anything that is in neither (line breaks,
-/// spaces) is passed over; the first `=` ends the data; padding is not needed. It never fails:
-/// text that holds no base64 gives no bytes.
-fn decode_base64(text: &str) -> Vec<u8> {
-    let mut sextets = Vec::with_capacity(text.len());
+/// The bytes of base64 text, read leniently up to `max_bytes` of decoded output, because the
+/// text of a data URL comes from the page or from a provider and neither is held to one
+/// spelling: both alphabets, the usual one and the URL-safe one; anything that is in neither
+/// (line breaks, spaces) is passed over; the first `=` ends the data; padding is not needed.
+/// Stops decoding once `max_bytes` have been produced so an oversized payload from the page
+/// cannot allocate unbounded memory before the upload size check runs.
+fn decode_base64(text: &str, max_bytes: usize) -> Vec<u8> {
+    let max_sextets = max_bytes.saturating_div(3).saturating_add(2).saturating_mul(4);
+    let mut sextets = Vec::with_capacity(text.len().min(max_sextets));
     for byte in text.bytes() {
-        sextets.push(match byte {
+        let sextet = match byte {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
@@ -158,14 +160,22 @@ fn decode_base64(text: &str) -> Vec<u8> {
             b'/' | b'_' => 63,
             b'=' => break,
             _ => continue,
-        });
+        };
+        sextets.push(sextet);
+        if sextets.len() >= max_sextets {
+            break;
+        }
     }
-    let mut out = Vec::with_capacity(sextets.len() / 4 * 3 + 2);
+    let mut out = Vec::with_capacity((sextets.len() / 4 * 3 + 2).min(max_bytes));
     for group in sextets.chunks(4) {
         let bits = group.iter().fold(0u32, |bits, sextet| (bits << 6) | u32::from(*sextet)) << (6 * (4 - group.len()));
         // Four characters are three bytes, three are two, two are one; a single one left over is none
         let bytes = [(bits >> 16) as u8, (bits >> 8) as u8, bits as u8];
-        out.extend_from_slice(&bytes[..group.len().saturating_sub(1)]);
+        let take = group.len().saturating_sub(1).min(max_bytes.saturating_sub(out.len()));
+        out.extend_from_slice(&bytes[..take]);
+        if out.len() >= max_bytes {
+            break;
+        }
     }
     out
 }
@@ -222,7 +232,7 @@ impl Store {
         let Some((mime, data)) = parse_data_url(data_url) else {
             return Err(t!("errors.expectedDataURL").into());
         };
-        let bytes = decode_base64(data);
+        let bytes = decode_base64(data, MAX_UPLOAD_BYTES as usize + 1);
         if extname(name).is_empty() {
             let named = format!("{name}.{}", extension_for(mime).unwrap_or("bin"));
             return self.store_upload(&named, &bytes);
@@ -269,23 +279,26 @@ mod tests {
 
     #[test]
     fn base64_is_read_in_both_alphabets_past_stray_characters_and_without_padding() {
-        assert_eq!(decode_base64("aGk="), b"hi");
-        assert_eq!(decode_base64("aGk"), b"hi");
-        assert_eq!(decode_base64("aG k\n="), b"hi");
-        assert_eq!(decode_base64("a*Gk"), b"hi");
-        assert_eq!(decode_base64("aGkx"), b"hi1");
-        assert_eq!(decode_base64("aGkxY"), b"hi1");
-        assert_eq!(decode_base64("a"), b"");
-        assert_eq!(decode_base64(""), b"");
+        let decode = |s: &str| decode_base64(s, 1024);
+        assert_eq!(decode("aGk="), b"hi");
+        assert_eq!(decode("aGk"), b"hi");
+        assert_eq!(decode("aG k\n="), b"hi");
+        assert_eq!(decode("a*Gk"), b"hi");
+        assert_eq!(decode("aGkx"), b"hi1");
+        assert_eq!(decode("aGkxY"), b"hi1");
+        assert_eq!(decode("a"), b"");
+        assert_eq!(decode(""), b"");
         // The first "=" ends the data
-        assert_eq!(decode_base64("aGk=aGk="), b"hi");
-        assert_eq!(decode_base64("YW=Jj"), b"a");
-        assert_eq!(decode_base64("=aGk"), b"");
+        assert_eq!(decode("aGk=aGk="), b"hi");
+        assert_eq!(decode("YW=Jj"), b"a");
+        assert_eq!(decode("=aGk"), b"");
         // The URL-safe alphabet too
-        assert_eq!(decode_base64("a-_b"), [107, 239, 219]);
-        assert_eq!(decode_base64("a+/b"), [107, 239, 219]);
+        assert_eq!(decode("a-_b"), [107, 239, 219]);
+        assert_eq!(decode("a+/b"), [107, 239, 219]);
         let all: Vec<u8> = (0..=255).collect();
-        assert_eq!(decode_base64(&STANDARD.encode(&all)), all);
+        assert_eq!(decode(&STANDARD.encode(&all)), all);
+        // Stops at max_bytes
+        assert_eq!(decode_base64(&STANDARD.encode(&all), 5), [0, 1, 2, 3, 4]);
     }
 
     #[test]

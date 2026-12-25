@@ -94,6 +94,20 @@ export function withoutStreamingFlag(msg) {
 }
 
 /**
+ * The newest message of the exchange (user or assistant), ignoring non-exchange
+ * `is_system` notices that foreign imports may carry. null when there is none.
+ * @param {Conversation|null|undefined} chat
+ * @returns {Message|null}
+ */
+export function lastTurnMessage(chat) {
+  const messages = chat?.messages ?? [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (!messages[i].is_system) return messages[i];
+  }
+  return null;
+}
+
+/**
  * The index of the newest reply in a conversation, or -1 when it has none
  * (or there is no conversation). A message marked `is_system` is no reply.
  * @param {Conversation|null|undefined} chat

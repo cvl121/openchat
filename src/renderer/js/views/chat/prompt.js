@@ -155,21 +155,50 @@ export async function resolveContextSize(config) {
  * @param {boolean} [args.recall]    false leaves recall out (an image turn has no question to look up)
  */
 export async function buildChatPrompt({ chat, config, historyUpTo = null, stats = {}, continuation = false, recall = true }) {
-  const summary = chat.metadata.summary?.text ?? '';
-  const summaryStart = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const fullHistory = historyUpTo === null ? chat.messages : chat.messages.slice(0, historyUpTo);
-  const history = fullHistory.slice(Math.min(summaryStart, fullHistory.length));
+  const rawUpTo = chat.metadata.summary?.upToIndex ?? 0;
+  // Only substitute the summary when it strictly precedes at least one message in
+  // the slice being sent; a rewind/regenerate at or before upToIndex sends the
+  // verbatim messages that are still stored on `chat.messages`.
+  const useSummary = rawUpTo > 0 && rawUpTo < fullHistory.length;
+  const summary = useSummary ? (chat.metadata.summary?.text ?? '') : '';
+  const summaryStart = useSummary ? rawUpTo : 0;
+  const history = fullHistory.slice(summaryStart);
   const forAgent = isCliAgent(config.provider) ? { readable: state.settings.cliAgents?.dataAccess === true } : null;
-  const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size, forAgent);
-  const passages = recall ? await recallPassages(chat, history, summaryStart) : [];
+  const systemPrompt = chatSystemPrompt();
   // The instructions are stored as `authorsNote`: the conversation file is in
   // SillyTavern's chat format, which has that key for text placed a number of
   // messages from the end (see model.js)
   const instructions = chat.metadata.authorsNote;
+  const chatHistory = await resolveAttachments(history.filter((m) => !m.__streaming), config.params.context_size, forAgent);
+  // Exclude only the tail of `history` that can actually fit in the context
+  // window, so older turns trimmed out of the prompt remain eligible for Recall.
+  let excludeFromSeq = summaryStart;
+  const contextSize = config.params.context_size;
+  if (contextSize > 0 && history.length > 1) {
+    let budget =
+      contextSize -
+      (config.params.max_tokens ?? 0) -
+      estimateTokens(systemPrompt) -
+      estimateTokens(summary) -
+      estimateTokens(instructions?.text ?? '');
+    let firstKept = history.length - 1;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const m = history[i];
+      if (m.__streaming || m.is_system) continue;
+      const attCost = (m.extra?.attachments ?? []).reduce((sum, a) => sum + (a.kind === 'pdf' ? 1500 : a.kind === 'image' ? 1000 : 0), 0);
+      const cost = estimateTokens(m.mes ?? '') + attCost;
+      if (i < history.length - 1 && budget < cost) break;
+      budget -= cost;
+      firstKept = i;
+    }
+    excludeFromSeq = summaryStart + firstKept;
+  }
+  const passages = recall ? await recallPassages(chat, history, excludeFromSeq) : [];
   const messages = buildMessages({
     assistantName: ASSISTANT_NAME,
     userName: userName(),
-    systemPrompt: chatSystemPrompt(),
+    systemPrompt,
     chatHistory,
     instructions: instructions?.text ?? '',
     instructionsDepth: instructions?.depth ?? 4,

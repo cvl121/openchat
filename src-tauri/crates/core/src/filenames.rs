@@ -19,8 +19,9 @@ pub fn sanitize_filename(name: &str) -> String {
     let replaced: String = name.chars().map(|c| if c <= '\u{1f}' || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
     // The white space is JavaScript's: a name has to come out as it did when the versions before
     // 0.10 named the files that data folders hold now. Taking the trailing dots and spaces off
-    // also folds "." and ".." down to nothing.
-    let cleaned = replaced.trim_matches(is_js_space).trim_end_matches(['.', ' ']);
+    // together also folds "." and ".." down to nothing and keeps a second pass identical even
+    // when non-ASCII whitespace stood ahead of a trailing dot.
+    let cleaned = replaced.trim_start_matches(is_js_space).trim_end_matches(|c: char| c == '.' || is_js_space(c));
     if cleaned.is_empty() {
         return "Unnamed".to_owned();
     }
@@ -102,7 +103,7 @@ mod tests {
 
     #[test]
     fn is_idempotent() {
-        for name in ["CON", "Alice.", "a/b", "..", "com1.png", "plain"] {
+        for name in ["CON", "Alice.", "Alice\u{00a0}.", "CON\u{00a0}.", "Foo\u{3000}...", "a/b", "..", "com1.png", "plain"] {
             let once = sanitize_filename(name);
             assert_eq!(sanitize_filename(&once), once, "{name}");
         }

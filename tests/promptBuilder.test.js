@@ -337,7 +337,7 @@ test('continuing a reply so long that no user message is left: no passages are s
     maxResponseTokens: 100,
   });
   assert.deepEqual(messages, [SYSTEM, { role: 'assistant', content: partial }]);
-  assert.deepEqual(stats, { trimmedCount: 1, overflowTokens: 780, retrievedKept: [], promptTokens: 1207 });
+  assert.deepEqual(stats, { trimmedCount: 1, overflowTokens: 707, retrievedKept: [], promptTokens: 1207 });
 });
 
 test('{{user}}, {{char}}, <USER> and <BOT> are filled in the system prompt and the instructions, nowhere else', () => {
@@ -388,6 +388,10 @@ test('summaryAfterRemoval: the boundary shifts with a removal inside the summari
   // Rewind that ends exactly at the boundary of a fully summarized conversation:
   // the tail the summary narrates was discarded, so it goes too
   assert.equal(summaryAfterRemoval({ text: 'S', upToIndex: 10 }, 4, 6, 4), null);
+  // Deleting all verbatim messages [10, 30) leaves remaining === upToIndex (10): drop summary so prompt is not empty
+  assert.equal(summaryAfterRemoval(summary, 10, 20, 10), null);
+  // Deleting all summarized messages [0, 10) leaves upToIndex === 0: drop summary instead of leaving a ghost summary
+  assert.equal(summaryAfterRemoval(summary, 0, 10, 20), null);
   // The input is never mutated, and no summary stays no summary
   assert.equal(summary.upToIndex, 10);
   assert.equal(summaryAfterRemoval(undefined, 0, 1, 5), null);

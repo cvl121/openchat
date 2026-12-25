@@ -52,7 +52,7 @@ async fn image_requests_ask_openrouter_for_image_and_text_output() {
 }
 
 #[tokio::test]
-async fn generated_images_in_history_become_image_url_parts_on_assistant_turns() {
+async fn generated_images_in_history_become_image_url_parts_on_openrouter_only_and_placeholders_on_direct_apis() {
     let server = every_provider();
     let png = "data:image/png;base64,BBBB";
     let messages = json!([
@@ -60,10 +60,19 @@ async fn generated_images_in_history_become_image_url_parts_on_assistant_turns()
         { "role": "assistant", "content": "", "images": [png] },
         { "role": "user", "content": "now a pear" },
     ]);
-    server.send(messages, config(json!({}))).await.unwrap();
+    server.send(messages.clone(), config(json!({}))).await.unwrap();
     let assistant_turn = &server.last().body["messages"][1];
     assert_eq!(assistant_turn["role"], "assistant");
     assert_eq!(assistant_turn["content"], json!([{ "type": "image_url", "image_url": { "url": png } }]));
+
+    // Direct OpenAI, Claude, and Gemini reject raw image blocks on assistant/model turns
+    let body = server.sent_body(&messages, json!({ "provider": "openai", "model": "gpt-4o" }), json!({})).await;
+    assert_eq!(body["messages"][1]["content"], "[Generated image]");
+    let body = server.sent_body(&messages, json!({ "provider": "claude", "model": "claude-sonnet-4-6" }), json!({})).await;
+    assert_eq!(body["messages"][1]["content"], json!([{ "type": "text", "text": "[Generated image]" }]));
+    let body = server.sent_body(&messages, json!({ "provider": "gemini", "model": "models/gemini-2.5-pro" }), json!({})).await;
+    assert_eq!(server.last().url(), format!("{BASE}/models/gemini-2.5-pro:generateContent"));
+    assert_eq!(body["contents"][1], json!({ "role": "model", "parts": [{ "text": "[Generated image]" }] }));
 }
 
 #[tokio::test]
@@ -336,6 +345,9 @@ async fn claude_temperature_above_one_is_capped_at_a_whole_one_and_one_within_th
     assert!(server.last().request.body_text().ends_with(r#""temperature":1}"#));
     server.send(user("hi"), claude(json!(0.25))).await.unwrap();
     assert!(server.last().request.body_text().ends_with(r#""temperature":0.25}"#));
+    // Omitted/null temperature is left out instead of sending `"temperature": null`
+    server.send(user("hi"), claude(Value::Null)).await.unwrap();
+    assert_eq!(server.last().body.get("temperature"), None);
 }
 
 #[tokio::test]
@@ -364,28 +376,31 @@ async fn claude_reasoning_effort_goes_out_as_output_config_and_none_asks_for_the
 // --- Gemini ------------------------------------------------------------------
 
 #[tokio::test]
-async fn gemini_later_system_messages_stay_positional_as_user_turns() {
+async fn gemini_later_system_messages_merge_into_positional_user_turns_and_contents_always_start_with_user() {
     let server = every_provider();
-    let cfg = with_params(config(json!({ "provider": "gemini", "model": "test-model" })), json!({ "stream_response": false }));
+    let cfg = with_params(
+        config(json!({ "provider": "gemini", "model": "test-model" })),
+        json!({ "stream_response": false, "stop_sequences": "END_MARKER" }),
+    );
     let messages = json!([
         { "role": "system", "content": "SYSTEM PROMPT" },
         { "role": "user", "content": "hi" },
         { "role": "system", "content": "INSTRUCTIONS" },
     ]);
-    server.send(messages, cfg).await.unwrap();
+    server.send(messages, cfg.clone()).await.unwrap();
     let seen = server.last();
     assert_eq!(seen.url(), format!("{BASE}/models/test-model:generateContent"));
     // The key rides in a header, never in the URL
     assert_eq!(seen.header("x-goog-api-key"), Some("test-key"));
     let body = seen.body;
     assert_eq!(body["systemInstruction"], json!({ "parts": [{ "text": "SYSTEM PROMPT" }] }));
-    let contents: Vec<(&str, &str)> = body["contents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|c| (c["role"].as_str().unwrap(), c["parts"][0]["text"].as_str().unwrap()))
-        .collect();
-    assert_eq!(contents, [("user", "hi"), ("user", "INSTRUCTIONS")]);
+    assert_eq!(body["generationConfig"]["stopSequences"], json!(["END_MARKER"]));
+    assert_eq!(body["contents"], json!([{ "role": "user", "parts": [{ "text": "hi" }, { "text": "INSTRUCTIONS" }] }]));
+
+    // Context trimming that leaves an assistant turn first gets a synthetic leading user turn
+    let trimmed = json!([{ "role": "assistant", "content": "earlier" }, { "role": "user", "content": "next" }]);
+    server.send(trimmed, cfg).await.unwrap();
+    assert_eq!(roles(&server.last().body["contents"]), ["user", "model", "user"]);
 }
 
 #[tokio::test]

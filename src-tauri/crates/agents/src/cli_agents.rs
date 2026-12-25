@@ -12,7 +12,7 @@
 use crate::discovery::{SearchEnv, default_search_dirs, find_program_in, unique};
 use crate::environment::env_with_path;
 use crate::error::SendError;
-use crate::program::{Child, Launch, SpawnFn, start_program};
+use crate::program::{Child, Launch, Signal, SpawnFn, start_program};
 use crate::running::{RunningPrograms, drain};
 use crate::switches::{Question, SwitchState, Switches};
 use indexmap::IndexMap;
@@ -149,15 +149,24 @@ impl CliAgents {
     async fn program_version(&self, program: &Path) -> String {
         let launch = Launch { program: program.to_path_buf(), args: vec!["--version".to_owned()], cwd: None, env: self.child_env(program) };
         let Ok(child) = (self.spawn)(launch) else { return String::new() };
-        let Child { stdin, stdout, stderr, killer: _killer, exit } = child;
+        let Child { stdin, stdout, stderr, killer, exit } = child;
         // Nothing is asked of it on standard input
         drop(stdin);
         let answer = async {
-            let mut out = Vec::new();
-            let mut limited = stdout.take(VERSION_MAX_BYTES + 1);
-            let (read, _, exit) = tokio::join!(limited.read_to_end(&mut out), drain(stderr), exit);
+            let read_stdout = async {
+                let mut out = Vec::new();
+                let mut limited = stdout.take(VERSION_MAX_BYTES + 1);
+                let res = limited.read_to_end(&mut out).await;
+                drop(limited);
+                if out.len() as u64 > VERSION_MAX_BYTES {
+                    killer.kill(Signal::Kill);
+                    return None;
+                }
+                res.ok().map(|_| out)
+            };
+            let (out, (), exit) = tokio::join!(read_stdout, drain(stderr), exit);
             let ended_well = exit.is_ok_and(|exit| exit.code == Some(0));
-            (read.is_ok() && ended_well && out.len() as u64 <= VERSION_MAX_BYTES).then_some(out)
+            ended_well.then_some(out).flatten()
         };
         // Given up on (too slow, too much): dropping the child here ends it
         let Ok(Some(out)) = tokio::time::timeout(VERSION_TIMEOUT, answer).await else { return String::new() };
@@ -240,8 +249,12 @@ impl CliAgents {
         let messages = [json!({ "role": "user", "content": "Say \"ok\" and nothing else." })];
         let cancel = CancellationToken::new();
         let callbacks = ReplyCallbacks::default();
+        let mut test_config = config.clone();
+        if let Some(obj) = test_config.as_object_mut() {
+            obj.insert("noDataAccess".to_owned(), Value::Bool(true));
+        }
         let text = {
-            let asking = self.send_message(&messages, config, &callbacks, &cancel);
+            let asking = self.send_message(&messages, &test_config, &callbacks, &cancel);
             tokio::pin!(asking);
             tokio::select! {
                 text = &mut asking => text,

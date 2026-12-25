@@ -107,9 +107,15 @@ pub fn read_codex_cli_line(line: &str) -> Vec<AgentEvent> {
             }
         }
         Some("turn.completed") => {
-            let u = present(o.get("usage"));
-            let field = |key: &str| count(u.and_then(|u| u.get(key)));
-            vec![usage(field("input_tokens"), field("output_tokens")), AgentEvent::Completed]
+            let mut events = Vec::new();
+            if let Some(u) = present(o.get("usage")).filter(|u| truthy(Some(u))) {
+                let field = |key: &str| count(u.get(key));
+                if present(u.get("input_tokens")).is_some() || present(u.get("output_tokens")).is_some() {
+                    events.push(usage(field("input_tokens"), field("output_tokens")));
+                }
+            }
+            events.push(AgentEvent::Completed);
+            events
         }
         Some("turn.failed") => vec![AgentEvent::Error(or(error_text(o.get("error")), "Codex CLI could not finish the turn"))],
         Some("error") => {

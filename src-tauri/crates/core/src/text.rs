@@ -18,21 +18,26 @@ pub fn truncate_chars(s: &str, n: usize) -> &str {
 
 /// The fold of one character: see [`fold_text`].
 fn fold_char(ch: char) -> char {
-    // Lower case, where that is still one character
-    let mut lowered = ch.to_lowercase();
-    let lower = match (lowered.next(), lowered.next()) {
+    if ch.is_ascii() {
+        return ch.to_ascii_lowercase();
+    }
+    if matches!(ch, '\u{3000}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}') {
+        return ch;
+    }
+    // Strip Latin/Greek/Cyrillic combining marks first (where that leaves one
+    // character, e.g. 'İ' -> 'I', 'Á' -> 'A', 'Ё' -> 'Е'), then lower-case
+    // where that too is one character.
+    let mut stripped = std::iter::once(ch).nfd().filter(|c| !matches!(c, '\u{0300}'..='\u{036f}'));
+    let base = match (stripped.next(), stripped.next()) {
         (Some(one), None) => one,
         _ => ch,
     };
-    if lower.is_ascii() || matches!(lower, '\u{3000}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}') {
-        return lower;
-    }
-    // Without its Latin combining marks, where that too is one character
-    let mut base = std::iter::once(lower).nfd().filter(|c| !matches!(c, '\u{0300}'..='\u{036f}'));
-    match (base.next(), base.next()) {
+    let mut lowered = base.to_lowercase();
+    let lower = match (lowered.next(), lowered.next()) {
         (Some(one), None) => one,
-        _ => lower,
-    }
+        _ => base,
+    };
+    if lower == 'ς' { 'σ' } else { lower }
 }
 
 /// Case- and diacritic-insensitive fold for search ("jose" matches "José").
@@ -64,6 +69,10 @@ mod tests {
     fn folds_case_and_latin_marks_one_for_one() {
         assert_eq!(fold_text("José"), "jose");
         assert_eq!(fold_text("ÀÉÎõü"), "aeiou");
+        assert_eq!(fold_text("İstanbul"), "istanbul");
+        assert_eq!(fold_text("ΟΔΟΣ"), "οδοσ");
+        assert_eq!(fold_text("οδος"), "οδοσ");
+        assert_eq!(fold_text("Ёлка ПРИВЕТ"), "елка привет");
         assert_eq!(fold_text("Straße"), "straße");
         assert_eq!(fold_text("ば は"), "ば は"); // voicing marks are not Latin marks
         assert_eq!(fold_text("日本語 ABC"), "日本語 abc");

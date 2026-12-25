@@ -65,12 +65,15 @@ pub(super) fn parse_head(head: &[u8]) -> Option<RequestHead> {
     if method.is_empty() || target.is_empty() || !version.starts_with("HTTP/1.") || parts.next().is_some() {
         return None;
     }
-    // Where a request has several Host headers, the first is the one that counts
-    let host = lines
+    // RFC 9112 §3.2: more than one Host header is a malformed request
+    let mut hosts = lines
         .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
-        .map(|(_, value)| value.trim_matches([' ', '\t']).to_owned())
-        .unwrap_or_default();
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.trim_matches([' ', '\t']).to_owned());
+    let host = hosts.next().unwrap_or_default();
+    if hosts.next().is_some() {
+        return None;
+    }
     Some(RequestHead { method: method.to_owned(), target: target.to_owned(), host })
 }
 
@@ -117,11 +120,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_request_is_read_for_its_method_target_and_first_host() {
-        let head = parse_head(b"GET /callback?code=a%20b HTTP/1.1\r\nUser-Agent: x\r\nhOsT:  localhost:1234 \r\nHost: other").unwrap();
+    fn a_request_is_read_for_its_method_target_and_unique_host() {
+        let head = parse_head(b"GET /callback?code=a%20b HTTP/1.1\r\nUser-Agent: x\r\nhOsT:  localhost:1234 ").unwrap();
         assert_eq!(head, RequestHead { method: "GET".into(), target: "/callback?code=a%20b".into(), host: "localhost:1234".into() });
         assert_eq!(parse_head(b"POST / HTTP/1.0").unwrap().host, "");
-        for bad in [&b""[..], b"GET", b"GET /", b"GET / HTTP/2", b"GET / x HTTP/1.1", b" / HTTP/1.1", b"GET  HTTP/1.1"] {
+        for bad in [
+            &b""[..],
+            b"GET",
+            b"GET /",
+            b"GET / HTTP/2",
+            b"GET / x HTTP/1.1",
+            b" / HTTP/1.1",
+            b"GET  HTTP/1.1",
+            b"GET /callback HTTP/1.1\r\nHost: localhost:1\r\nHost: other:1",
+        ] {
             assert_eq!(parse_head(bad), None, "{:?}", String::from_utf8_lossy(bad));
         }
     }
