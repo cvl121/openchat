@@ -37,7 +37,9 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use openchat_core::APP_NAME;
+use openchat_core::data_folder::write_file_atomic;
 use openchat_core::secrets::SecretBox;
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// What a blob of this app's format starts with: "OpenChat, format 1".
@@ -107,6 +109,61 @@ fn read_or_make_key(service: String) -> Result<[u8; 32], String> {
     })
 }
 
+/// Whether a key-store error on Linux means there is no D-Bus Secret Service daemon on this
+/// desktop at all (as opposed to an existing keyring that is merely locked or denied).
+fn no_secret_service(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "serviceunknown",
+        "namehasnoowner",
+        "dbus_session_bus_address",
+        "autolaunch",
+        "spawn.execfailed",
+        "not provided by any .service",
+        "no such file or directory",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// Probe whether a Secret Service daemon is available on Linux without creating or writing a
+/// key entry at startup. A locked or denied keyring still counts as available so that the app
+/// never silently downgrades to storing newly entered API keys in plain text.
+fn linux_key_store_available(service: String) -> bool {
+    on_key_store(move || {
+        let entry = keyring::Entry::new(&service, ACCOUNT).map_err(|err| err.to_string())?;
+        match entry.get_password() {
+            Ok(_) | Err(keyring::Error::NoEntry) | Err(keyring::Error::Ambiguous(_)) => Ok(true),
+            Err(err) => Ok(!no_secret_service(&err.to_string())),
+        }
+    })
+    .unwrap_or(false)
+}
+
+/// On a Linux desktop with no Secret Service, migrate a pre-0.10 keyless `os_crypt` (`v10`)
+/// blob in `user/settings.json` into plain `apiKeys` so upgrading users keep their keys. Any
+/// blob that does not open with the keyless `v10` key (such as an `oc1:` or `v11` keyring
+/// blob) is left untouched so `Store` marks `apiKeysDecryptFailed` and protects it.
+pub fn migrate_unkeyed_linux(data_dir: &Path) {
+    let file = data_dir.join("user").join("settings.json");
+    let Ok(text) = std::fs::read_to_string(&file) else { return };
+    let Ok(serde_json::Value::Object(mut raw)) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    let Some(blob) = raw.get("apiKeysEncrypted").and_then(|v| v.as_str()).filter(|b| !b.is_empty() && !b.starts_with(PREFIX)) else {
+        return;
+    };
+    let Ok(plain) = os_crypt::open_unkeyed_linux(blob) else { return };
+    let Ok(serde_json::Value::Object(recovered)) = serde_json::from_str::<serde_json::Value>(&plain) else { return };
+    let mut merged = raw.get("apiKeys").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    for (k, v) in recovered {
+        merged.insert(k, v);
+    }
+    raw.insert("apiKeys".to_owned(), serde_json::Value::Object(merged));
+    raw.shift_remove("apiKeysEncrypted");
+    if let Ok(pretty) = serde_json::to_string_pretty(&raw) {
+        let _ = write_file_atomic(&file, format!("{pretty}\n").as_bytes());
+    }
+}
+
 /// The `SecretBox` the app hands the settings store: it encrypts with the key the system's key
 /// store keeps, and decrypts both formats described at the top of this file.
 pub struct KeychainBox {
@@ -125,10 +182,11 @@ impl KeychainBox {
     }
 
     /// Whether there is a key store to keep the key in. Always, on macOS and
-    /// Windows. On Linux only where a Secret Service answers: a desktop
-    /// without one stores the keys as they are (the caller then hands the store no box).
+    /// Windows. On Linux only where a Secret Service daemon is present: a
+    /// desktop without one stores the keys as they are (the caller then hands
+    /// the store no box). Probed read-only so first launch writes nothing.
     pub fn available(&self) -> bool {
-        if cfg!(target_os = "linux") { self.key().is_ok() } else { true }
+        if cfg!(target_os = "linux") { linux_key_store_available(self.service.clone()) } else { true }
     }
 
     /// The encryption key, read from the key store (or made) on first use.
@@ -178,6 +236,36 @@ mod tests {
         assert!(open(&key, "oc1:").is_err());
         assert!(open(&key, "oc1:!!!").is_err());
         assert!(open(&key, OS_CRYPT_BLOB).is_err());
+    }
+
+    #[test]
+    fn linux_secret_service_absence_is_distinguished_from_a_locked_keyring() {
+        assert!(no_secret_service("org.freedesktop.DBus.Error.ServiceUnknown: org.freedesktop.secrets"));
+        assert!(no_secret_service("DBUS_SESSION_BUS_ADDRESS not set"));
+        assert!(!no_secret_service("Cannot unlock collection: user dismissed prompt"));
+        assert!(!no_secret_service("Object is locked"));
+    }
+
+    #[test]
+    fn keyless_linux_migration_recovers_pre_0_10_v10_blobs_and_leaves_keyring_blobs_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = dir.path().join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let linux_v10 = "djEwdD56R4rqpA34O1v0i5Q1ByuzN2VR6CzG4kzlFHBFxuEOrKWYqxiqZVSiCsBlj4B8sL0E20eo0OhdoBBusfhMXA==";
+        let file = user.join("settings.json");
+        std::fs::write(&file, serde_json::json!({ "apiKeysEncrypted": linux_v10, "theme": "dark" }).to_string()).unwrap();
+        migrate_unkeyed_linux(dir.path());
+        let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(after["apiKeys"]["openai"], "sk-test-123");
+        assert!(after.get("apiKeysEncrypted").is_none());
+
+        // An `oc1:` blob from a run with a keyring is never touched
+        let oc1 = seal(&[9u8; 32], PLAIN).unwrap();
+        std::fs::write(&file, serde_json::json!({ "apiKeysEncrypted": oc1 }).to_string()).unwrap();
+        migrate_unkeyed_linux(dir.path());
+        let untouched: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(untouched["apiKeysEncrypted"], oc1);
+        assert!(untouched.get("apiKeys").is_none());
     }
 
     /// Against the real key store of the machine it runs on, under a name of

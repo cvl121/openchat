@@ -51,6 +51,27 @@ pub(crate) fn unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T>
     out
 }
 
+fn parse_semver_key(name: &str) -> Vec<u64> {
+    name.trim_start_matches('v').split('.').map(|part| part.parse::<u64>().unwrap_or(0)).collect()
+}
+
+/// Any `~/.nvm/versions/node/*/bin` folders present on disk, newest Node version first so
+/// `#!/usr/bin/env node` shims work when the app is launched from the Dock or desktop menu.
+fn nvm_node_bins(home: &Path) -> Vec<PathBuf> {
+    let versions = home.join(".nvm").join("versions").join("node");
+    let Ok(entries) = std::fs::read_dir(versions) else { return Vec::new() };
+    let mut dirs: Vec<(Vec<u64>, String, PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            Some((parse_semver_key(&name), name, entry.path().join("bin")))
+        })
+        .collect();
+    dirs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    dirs.into_iter().map(|(_, _, bin)| bin).collect()
+}
+
 /// Where a program may be: PATH, then the places these programs install to. An
 /// app started from the Dock or the Start menu does not get the PATH a
 /// terminal has, so PATH alone misses most installs.
@@ -63,20 +84,38 @@ pub fn default_search_dirs(env: &SearchEnv) -> Vec<PathBuf> {
     let home = &env.home;
     let known = if env.windows {
         let local = env.local_app_data.as_deref().filter(|dir| !dir.is_empty()).map(Path::new);
-        let mut known = vec![home.join(".local").join("bin")];
-        known.extend(local.map(|dir| dir.join("Programs").join("claude")));
-        known.extend(local.map(|dir| dir.join("Programs").join("codex")));
-        known
-    } else {
-        vec![
+        let mut known = vec![
             home.join(".local").join("bin"),
-            home.join(".claude").join("local"),
-            home.join(".npm-global").join("bin"),
             home.join(".bun").join("bin"),
             home.join(".volta").join("bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-        ]
+            home.join("scoop").join("shims"),
+        ];
+        if let Some(dir) = local {
+            known.push(dir.join("Programs").join("claude"));
+            known.push(dir.join("Programs").join("codex"));
+            known.push(dir.join("Programs").join("OpenAI").join("Codex").join("bin"));
+            known.push(dir.join("Microsoft").join("WinGet").join("Links"));
+        }
+        known
+    } else {
+        let mut known = vec![
+            home.join(".local").join("bin"),
+            home.join(".claude").join("local"),
+            home.join(".cargo").join("bin"),
+            home.join(".npm-global").join("bin"),
+            home.join(".local").join("share").join("pnpm"),
+            home.join("Library").join("pnpm"),
+            home.join(".bun").join("bin"),
+            home.join(".volta").join("bin"),
+            home.join(".local").join("share").join("mise").join("shims"),
+            home.join(".asdf").join("shims"),
+            home.join(".local").join("share").join("fnm").join("aliases").join("default").join("bin"),
+            home.join(".fnm").join("aliases").join("default").join("bin"),
+        ];
+        known.extend(nvm_node_bins(home));
+        known.push(PathBuf::from("/opt/homebrew/bin"));
+        known.push(PathBuf::from("/usr/local/bin"));
+        known
     };
     unique(from_path.into_iter().chain(known))
 }

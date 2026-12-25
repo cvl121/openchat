@@ -95,6 +95,11 @@ pub(crate) async fn serve(session: Arc<Session>, mut stream: TcpStream) -> Optio
         return None;
     };
     let head_only = request.method == "HEAD";
+    // Require HTTP/1.1 origin-form (`/path?...`), rejecting absolute or scheme-relative targets
+    if !request.target.starts_with('/') || request.target.starts_with("//") {
+        respond(&mut stream, 400, &failed_page(), head_only).await;
+        return None;
+    }
     // The target is read the way a browser's URL is: `/callback/../x` is `/x`
     let base = Url::parse("http://localhost").expect("a valid URL");
     let Ok(url) = base.join(&request.target) else {
@@ -105,7 +110,8 @@ pub(crate) async fn serve(session: Arc<Session>, mut stream: TcpStream) -> Optio
     // server through a DNS name it controls
     let port = session.port;
     let expected_hosts = [format!("localhost:{port}"), format!("127.0.0.1:{port}"), format!("[::1]:{port}")];
-    if request.method != "GET" || url.path() != CALLBACK_PATH || !expected_hosts.contains(&request.host) {
+    let host_ok = expected_hosts.iter().any(|expected| expected.eq_ignore_ascii_case(&request.host));
+    if request.method != "GET" || url.path() != CALLBACK_PATH || !host_ok {
         respond(&mut stream, 404, &failed_page(), head_only).await;
         return None;
     }

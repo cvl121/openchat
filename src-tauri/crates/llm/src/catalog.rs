@@ -272,8 +272,9 @@ impl Llm {
         // provider's own list fetch and never fails: a slow reference list only
         // delays the pricing columns, bounded by fetch_json's timeout, and a
         // failed one leaves the static table in charge.
+        let custom_endpoint = truthy(config.get("baseURL"));
         let pricing_ready = async {
-            if has_reference_prices(provider_id) {
+            if has_reference_prices(provider_id) && !custom_endpoint {
                 self.refresh_reference_prices().await;
             }
         };

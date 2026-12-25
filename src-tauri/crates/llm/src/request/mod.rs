@@ -136,8 +136,10 @@ pub(crate) fn build_request(messages: &[Value], config: &Config, stream: bool) -
         }),
         "gemini" => {
             let method = if stream { "streamGenerateContent?alt=sse" } else { "generateContent" };
+            let raw_model = display(config.get("model"));
+            let model_id = raw_model.strip_prefix("models/").unwrap_or(&raw_model);
             Ok(BuiltRequest {
-                url: format!("{base}/models/{}:{method}", display(config.get("model"))),
+                url: format!("{base}/models/{model_id}:{method}"),
                 // Key goes in a header, not the query string: URLs leak into logs
                 headers: json_headers(&[("x-goog-api-key", config.api_key())]),
                 body: gemini::gemini_body(&messages, config),

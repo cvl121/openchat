@@ -19,14 +19,17 @@ export function truncateChars(s, n) {
 // form or a same-length decomposition. Leaving them out keeps a search over
 // Chinese, Japanese or Korean chats from calling foldChar once per character.
 const FOLDABLE_RE = /[^\x00-\x7f\u3000-\u9fff\uac00-\ud7af]/;
-const FOLDABLE_ALL_RE = /[^\x00-\x7f\u3000-\u9fff\uac00-\ud7af]/gu;
+const FOLDABLE_ALL_RE = /[A-Z]|[^\x00-\x7f\u3000-\u9fff\uac00-\ud7af]/gu;
 const FOLD_CACHE = new Map(); // per-code-point fold results (unique chars are few)
 
 function foldChar(ch) {
   let folded = FOLD_CACHE.get(ch);
   if (folded === undefined) {
-    const base = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    folded = base.length === ch.length ? base : ch;
+    const stripped = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const base = stripped.length === ch.length ? stripped : ch;
+    const lower = base.toLowerCase();
+    const one = lower.length === ch.length ? lower : base;
+    folded = one === 'ς' ? 'σ' : one;
     if (FOLD_CACHE.size < 20000) FOLD_CACHE.set(ch, folded);
   }
   return folded;
@@ -41,9 +44,9 @@ function foldChar(ch) {
  * alone.
  */
 export function foldText(s) {
-  const lower = String(s ?? '').toLowerCase();
-  // Most text needs no folding at all — entire English or CJK chat corpora —
-  // and search scans megabytes of it per query
-  if (!FOLDABLE_RE.test(lower)) return lower;
-  return lower.replace(FOLDABLE_ALL_RE, foldChar);
+  const str = String(s ?? '');
+  // Most text needs no folding beyond ASCII lowercase — entire English or CJK
+  // chat corpora — and search scans megabytes of it per query
+  if (!FOLDABLE_RE.test(str)) return str.toLowerCase();
+  return str.replace(FOLDABLE_ALL_RE, foldChar);
 }

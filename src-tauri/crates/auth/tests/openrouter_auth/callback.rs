@@ -120,15 +120,20 @@ async fn the_callback_is_read_the_way_a_browser_writes_it() {
 
     // What is not a request at all
     assert_eq!(ask("nonsense\r\n\r\n".into()).await.unwrap().status, 400);
-    // A path that only looks like the callback
+    // Duplicate Host headers and non-origin-form targets are 400
     let host = format!("localhost:{port}");
+    assert_eq!(ask(format!("GET /callback?code=x HTTP/1.1\r\nHost: {host}\r\nHost: evil\r\n\r\n")).await.unwrap().status, 400);
+    assert_eq!(ask(format!("GET //evil.test/callback?code=x HTTP/1.1\r\nHost: {host}\r\n\r\n")).await.unwrap().status, 400);
+    assert_eq!(ask(format!("GET http://localhost:{port}/callback?code=x HTTP/1.1\r\nHost: {host}\r\n\r\n")).await.unwrap().status, 400);
+    // A path that only looks like the callback
     assert_eq!(ask(format!("GET /call%62ack?code=x HTTP/1.1\r\nHost: {host}\r\n\r\n")).await.unwrap().status, 404);
     // The callback without a Host header
     assert_eq!(ask("GET /callback HTTP/1.1\r\n\r\n".into()).await.unwrap().status, 404);
-    // A code with characters a URL escapes arrives as it was issued, in a request that comes in pieces
+    // A code with characters a URL escapes arrives as it was issued, in a request that comes in pieces (mixed-case Host accepted)
     let state = started.state();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request = format!("GET /x/../callback?state={state}&code=a%2Fb+c%3D HTTP/1.1\r\nhost: {host}\r\n\r\n");
+    let upper_host = format!("LOCALHOST:{port}");
+    let request = format!("GET /x/../callback?state={state}&code=a%2Fb+c%3D HTTP/1.1\r\nhost: {upper_host}\r\n\r\n");
     for piece in request.as_bytes().chunks(7) {
         stream.write_all(piece).await.unwrap();
         stream.flush().await.unwrap();

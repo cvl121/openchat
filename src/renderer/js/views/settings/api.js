@@ -69,6 +69,9 @@ function providerRow(s) {
     options: chatProviderIds().map((id) => [id, PROVIDERS[id].label]),
     get: () => s.activeAPI,
     set: (v) => {
+      if (s.activeAPI !== v && !s.imageGen?.provider && s.imageGen?.model) {
+        s.imageGen.model = '';
+      }
       s.activeAPI = v;
       scheduleSettingsSave();
       hooks.renderSettings();

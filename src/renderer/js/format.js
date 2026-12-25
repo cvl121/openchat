@@ -21,6 +21,7 @@ let rtfCache = { locale: null, rtf: null };
  * string, milliseconds); '' for a value that is no date.
  */
 export function relativeDate(iso) {
+  if (iso == null || iso === '' || typeof iso === 'boolean') return '';
   const date = new Date(iso);
   if (isNaN(date)) return '';
   const diff = Date.now() - date.getTime();
@@ -49,6 +50,7 @@ let timeFmtCache = null;
  * is no date.
  */
 export function formatTime(iso) {
+  if (iso == null || iso === '' || typeof iso === 'boolean') return '';
   const date = new Date(iso);
   if (isNaN(date)) return '';
   if (timeFmtCache?.locale !== currentLocale()) {
@@ -80,9 +82,14 @@ function formatModelPricing(pricing) {
   return t('pricing.perMillion', { in: fmt(pricing.inPerM), out: fmt(pricing.outPerM) });
 }
 
-/** "$0.0031" below a cent, "$1.24" above. */
+/** "$0.0031" below ten cents, "$1.24" above, and never scientific notation. */
 export function formatUSD(usd) {
-  return usd >= 0.1 ? `$${usd.toFixed(2)}` : `$${usd.toPrecision(2)}`;
+  if (!Number.isFinite(usd) || usd <= 0) return '$0.00';
+  if (usd >= 0.1) return `$${usd.toFixed(2)}`;
+  if (usd >= 0.0001) return `$${usd.toPrecision(2)}`;
+  if (usd < 5e-9) return '$0.00';
+  const decimals = Math.min(8, Math.max(2, -Math.floor(Math.log10(usd)) + 1));
+  return `$${usd.toFixed(decimals)}`;
 }
 
 /**

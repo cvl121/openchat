@@ -31,6 +31,9 @@ export function openModelSwitcher() {
   // An agent with no model named runs the one it is set to
   const modelName = (model) => model || t('settings.agentDefaultModel');
   const pick = (provider, model) => {
+    if (s.activeAPI !== provider && !s.imageGen?.provider && s.imageGen?.model) {
+      s.imageGen.model = '';
+    }
     s.activeAPI = provider;
     s.models = s.models ?? {};
     s.models[provider] = model;

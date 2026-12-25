@@ -16,6 +16,7 @@ fn a_sillytavern_file_is_imported_with_its_messages_and_alternatives() {
         &[
             json!({ "user_name": "Traveler", "character_name": "Someone Else", "create_date": "2025-05-01", "chat_metadata": { "note": "x" } }),
             json!({ "name": "Traveler", "is_user": true, "mes": "Hello there", "send_date": "2025-05-01" }),
+            json!({ "name": "System", "is_user": false, "is_system": true, "mes": "[Note]", "send_date": "2025-05-01" }),
             json!({ "name": "Someone Else", "is_user": false, "mes": "Well met", "send_date": "2025-05-01", "swipes": ["Well met", "Greetings"], "swipe_id": 1 }),
         ],
     );
@@ -25,10 +26,11 @@ fn a_sillytavern_file_is_imported_with_its_messages_and_alternatives() {
     assert_eq!(chat.metadata["character_name"], "Travel"); // the folder it was imported into, whatever the file said
     assert_eq!(chat.metadata["user_name"], "Traveler");
     assert_eq!(chat.metadata["chat_metadata"], json!({ "note": "x" }));
-    assert_eq!(chat.messages.len(), 2);
+    assert_eq!(chat.messages.len(), 3);
     assert_eq!(chat.messages[0]["mes"], "Hello there");
-    assert_eq!(chat.messages[1]["swipes"], json!(["Well met", "Greetings"]));
-    assert_eq!(chat.messages[1]["swipe_id"], 1);
+    assert_eq!(chat.messages[1]["is_system"], true);
+    assert_eq!(chat.messages[2]["swipes"], json!(["Well met", "Greetings"]));
+    assert_eq!(chat.messages[2]["swipe_id"], 1);
 }
 
 #[test]

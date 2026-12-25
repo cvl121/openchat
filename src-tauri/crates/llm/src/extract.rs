@@ -7,7 +7,7 @@
 //! reads a streamed event and a complete response where the two are shaped alike. Nothing here
 //! fails: a payload that does not hold what is asked for holds none of it.
 
-use crate::js_compat::{display, number_or_zero, number_value, or_zero, str_of, text_or_empty};
+use crate::js_compat::{display, number_or_zero, number_value, str_of, text_or_empty};
 use crate::wire::Wire;
 use openchat_core::js_compat::{present, truthy};
 use serde_json::{Map, Value};
@@ -31,14 +31,17 @@ fn gemini_text(json: &Value, thoughts: bool) -> Option<String> {
     Some(wanted.map(|part| text_or_empty(part.get("text"))).collect())
 }
 
-/// OpenRouter: the plain `reasoning` string, or structured `reasoning_details` entries carrying
-/// text/summary. `holder` is a delta or a whole message.
+/// OpenRouter and OpenAI-compatible endpoints: plain `reasoning`, `reasoning_content` (DeepSeek,
+/// NanoGPT, Ollama, vLLM, xAI), or structured `reasoning_details` entries carrying text/summary.
+/// `holder` is a delta or a whole message.
 fn openai_reasoning(holder: Option<&Value>) -> Option<String> {
     let holder = holder.filter(|holder| truthy(Some(holder)))?;
-    if let Some(Value::String(reasoning)) = holder.get("reasoning")
-        && !reasoning.is_empty()
-    {
-        return Some(reasoning.clone());
+    for key in ["reasoning", "reasoning_content"] {
+        if let Some(Value::String(reasoning)) = holder.get(key)
+            && !reasoning.is_empty()
+        {
+            return Some(reasoning.clone());
+        }
     }
     let details = holder.get("reasoning_details")?.as_array()?;
     let text: String = details.iter().map(|detail| text_or_empty(present(detail.get("text")).or_else(|| detail.get("summary")))).collect();
@@ -54,10 +57,11 @@ fn first_choice(json: &Value) -> Option<&Value> {
 pub(crate) fn chunk(wire: Wire, json: &Value) -> Option<String> {
     match wire {
         Wire::Claude => {
-            if str_of(json.get("type")) != "content_block_delta" {
+            let delta = json.get("delta")?;
+            if str_of(json.get("type")) != "content_block_delta" || str_of(delta.get("type")) != "text_delta" {
                 return None;
             }
-            some_text(json.get("delta")?.get("text"))
+            some_text(delta.get("text"))
         }
         Wire::Gemini => gemini_text(json, false).filter(|text| !text.is_empty()),
         Wire::OpenAi => some_text(first_choice(json)?.get("delta")?.get("content")),
@@ -88,7 +92,11 @@ pub(crate) fn complete(wire: Wire, json: &Value) -> String {
     match wire {
         Wire::Claude => {
             let blocks = json.get("content").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-            blocks.iter().map(|block| text_or_empty(block.get("text"))).collect()
+            blocks
+                .iter()
+                .filter(|block| matches!(block.get("type").and_then(Value::as_str), None | Some("text")))
+                .map(|block| text_or_empty(block.get("text")))
+                .collect()
         }
         Wire::Gemini => gemini_text(json, false).unwrap_or_default(),
         Wire::OpenAi => text_or_empty(first_choice(json).and_then(|choice| choice.get("message")?.get("content"))),
@@ -161,8 +169,12 @@ pub(crate) fn usage(wire: Wire, json: &Value) -> Option<Map<String, Value>> {
         }
         Wire::Gemini => {
             let usage = json.get("usageMetadata").filter(|usage| truthy(Some(usage)))?;
-            out.insert("inTokens".to_owned(), or_zero(usage.get("promptTokenCount")));
-            out.insert("outTokens".to_owned(), sum(&[usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount")]));
+            if let Some(prompt) = present(usage.get("promptTokenCount")) {
+                out.insert("inTokens".to_owned(), number_value(number_or_zero(Some(prompt))));
+            }
+            if present(usage.get("candidatesTokenCount")).is_some() || present(usage.get("thoughtsTokenCount")).is_some() {
+                out.insert("outTokens".to_owned(), sum(&[usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount")]));
+            }
             // Implicitly-cached subset of promptTokenCount
             if let Some(cached) = present(usage.get("cachedContentTokenCount")) {
                 out.insert("cachedTokens".to_owned(), cached.clone());
@@ -172,8 +184,12 @@ pub(crate) fn usage(wire: Wire, json: &Value) -> Option<Map<String, Value>> {
             // OpenAI-compatible: a usage object on the final chunk (or the complete
             // response). OpenRouter/OpenAI send it when asked via the request body.
             let usage = json.get("usage").filter(|usage| truthy(Some(usage)))?;
-            out.insert("inTokens".to_owned(), or_zero(usage.get("prompt_tokens")));
-            out.insert("outTokens".to_owned(), or_zero(usage.get("completion_tokens")));
+            if let Some(prompt) = present(usage.get("prompt_tokens")) {
+                out.insert("inTokens".to_owned(), number_value(number_or_zero(Some(prompt))));
+            }
+            if let Some(completion) = present(usage.get("completion_tokens")) {
+                out.insert("outTokens".to_owned(), number_value(number_or_zero(Some(completion))));
+            }
             if let Some(cached) = present(usage.get("prompt_tokens_details").and_then(|details| details.get("cached_tokens"))) {
                 out.insert("cachedTokens".to_owned(), cached.clone());
             }
@@ -183,7 +199,7 @@ pub(crate) fn usage(wire: Wire, json: &Value) -> Option<Map<String, Value>> {
             }
         }
     }
-    Some(out)
+    (!out.is_empty()).then_some(out)
 }
 
 /// Image outputs (data URLs) in a streamed or complete response payload.

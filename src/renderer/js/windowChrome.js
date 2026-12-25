@@ -5,17 +5,22 @@
 const { invoke } = window.__TAURI__.core;
 
 // --- The title strip ---------------------------------------------------------
-// The window has no title bar of its own on macOS: the top of the page is
-// where it is held to be moved (styles.css #titlebar marks the strip; it lets
-// clicks through to what lies under it). A press in that strip moves the
-// window, a double click zooms it, unless it is on something that is there
-// to be clicked.
+// The window has no title bar of its own on macOS (`titleBarStyle: "Overlay"`):
+// the top of the page is where it is held to be moved (styles.css #titlebar
+// marks the strip; it lets clicks through to what lies under it). Windows and
+// Linux have native title bars above the webview, so dragging here is macOS-only.
 
+const IS_MAC = /\bMac/i.test(navigator.platform ?? '');
 const TITLE_STRIP_HEIGHT = 38; // styles.css #titlebar
-const CLICKABLE = 'button, a, input, textarea, select, summary, label, [role="button"], [contenteditable], .meta-link, .modal-overlay';
+const CLICKABLE =
+  'button, a, input, textarea, select, summary, label, [role="button"], [role="menuitem"], [contenteditable], .meta-link, .modal-overlay, .ctx-menu, #sidebar-resizer, #input-resizer';
 
 function inTitleStrip(event) {
-  return event.button === 0 && event.clientY < TITLE_STRIP_HEIGHT && !event.target.closest?.(CLICKABLE);
+  if (!IS_MAC || event.defaultPrevented || event.button !== 0 || event.clientY >= TITLE_STRIP_HEIGHT) return false;
+  if (event.target.closest?.(CLICKABLE)) return false;
+  const scrolledSettings = event.target.closest?.('.settings-content');
+  if (scrolledSettings && scrolledSettings.scrollTop > 0) return false;
+  return true;
 }
 
 document.addEventListener('mousedown', (event) => {
@@ -39,7 +44,8 @@ document.addEventListener('contextmenu', (event) => {
   const link = target.closest?.('a[href]');
   if (link) {
     event.preventDefault();
-    if (/^https?:\/\//i.test(link.href)) invoke('context_menu_link', { url: link.href }).catch(() => {});
+    const rawHref = link.getAttribute('href') ?? '';
+    if (/^https?:\/\//i.test(rawHref)) invoke('context_menu_link', { url: link.href }).catch(() => {});
     return;
   }
   if (String(window.getSelection?.() ?? '').trim()) return;

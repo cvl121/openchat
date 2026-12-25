@@ -20,18 +20,27 @@ struct ClaudeTurn {
 }
 
 /// One of the page's messages as content blocks: its PDFs, its images, then its text. Empty for
-/// a message that has none of the three.
+/// a message that has none of the three. Direct Anthropic Messages API rejects `image` and
+/// `document` blocks on `assistant` turns, so prior generated images/files on assistant replies
+/// are omitted (or replaced by a short placeholder when the reply had no text).
 fn claude_blocks(message: &Value, config: &Config) -> Vec<Value> {
     let mut blocks = Vec::new();
-    for file in pdf_files(message, config) {
-        let source = json!({ "type": "base64", "media_type": "application/pdf", "data": pdf_data(file) });
-        blocks.push(json!({ "type": "document", "source": source }));
-    }
-    for (mime, data) in image_data(message) {
-        blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }));
+    let is_assistant = has_role(message, "assistant");
+    let files = pdf_files(message, config);
+    let images = image_data(message);
+    if !is_assistant {
+        for file in &files {
+            let source = json!({ "type": "base64", "media_type": "application/pdf", "data": pdf_data(file) });
+            blocks.push(json!({ "type": "document", "source": source }));
+        }
+        for (mime, data) in &images {
+            blocks.push(json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }));
+        }
     }
     if truthy(message.get("content")) {
         blocks.push(json!({ "type": "text", "text": message["content"] }));
+    } else if is_assistant && (!images.is_empty() || !files.is_empty()) {
+        blocks.push(json!({ "type": "text", "text": "[Generated image]" }));
     }
     blocks
 }
@@ -107,16 +116,19 @@ fn claude_sampling(body: &mut Map<String, Value>, config: &Config, model: &str) 
         if present(top_p).is_some() && to_number(top_p) < 1.0 {
             put(body, "top_p", top_p);
         } else {
-            // The API takes a temperature up to 1: the page's own number where
-            // it is within the limit, 1 where it is above, and null where the
-            // page sent nothing that is a number
+            // The API takes a temperature in [0, 1]: keep the page's own number
+            // where it is within the limit, clamp where it is outside, and omit
+            // the field when the page sent no number (older Claude rejects null).
             let temperature = config.param("temperature");
-            let capped = match temperature {
-                Some(Value::Number(n)) if n.as_f64().is_some_and(|n| n <= 1.0) => Value::Number(n.clone()),
-                // f64::min would turn NaN into the 1
-                other => Some(to_number(other)).filter(|n| !n.is_nan()).map_or(Value::Null, |n| number_value(n.min(1.0))),
-            };
-            body.insert("temperature".to_owned(), capped);
+            if present(temperature).is_some() {
+                let capped = match temperature {
+                    Some(Value::Number(n)) if n.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)) => Some(Value::Number(n.clone())),
+                    other => Some(to_number(other)).filter(|n| !n.is_nan()).map(|n| number_value(n.clamp(0.0, 1.0))),
+                };
+                if let Some(capped) = capped {
+                    body.insert("temperature".to_owned(), capped);
+                }
+            }
         }
         if to_number(config.param("top_k")) > 0.0 {
             put(body, "top_k", config.param("top_k"));
@@ -158,8 +170,14 @@ pub(super) fn claude_body(messages: &[Value], config: &Config, stream: bool) -> 
     if !system.is_empty() {
         body.insert("system".to_owned(), json!([{ "type": "text", "text": system, "cache_control": cache_breakpoint() }]));
     }
-    if has_length(config.param("stop_sequences")) {
-        put(&mut body, "stop_sequences", config.param("stop_sequences"));
+    match config.param("stop_sequences") {
+        Some(Value::String(stop)) if !stop.is_empty() => {
+            body.insert("stop_sequences".to_owned(), json!([stop]));
+        }
+        other if has_length(other) => {
+            put(&mut body, "stop_sequences", other);
+        }
+        _ => {}
     }
     Value::Object(body)
 }

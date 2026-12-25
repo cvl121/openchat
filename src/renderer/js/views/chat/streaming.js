@@ -20,6 +20,7 @@ import { estimateTokens } from '../../tokens.js';
 import { renderMarkdown } from '../../markdown.js';
 import { stableBoundary } from '../../streamSplit.js';
 import { state } from '../../state.js';
+import { currentChatRun } from '../../runs.js';
 import { t } from '../../../../shared/i18n.js';
 import { hooks, isOnScreen } from './session.js';
 import { renderedBody } from './messageCache.js';
@@ -179,7 +180,7 @@ export function renderedMarkdown(msg) {
 }
 
 /** Repaint the streaming message at most once per animation frame. */
-export function queueStreamRepaint(run) {
+export function queueStreamRepaint() {
   // Another view (Settings) replaced #main: the element is detached, and
   // re-rendering markdown into it every frame is wasted work.
   // Text keeps accumulating on the message; coming back re-renders it.
@@ -187,8 +188,10 @@ export function queueStreamRepaint(run) {
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    // The user may have switched conversations or views during the frame
-    if (state.runs.has(run.requestId) && isOnScreen(run.chat) && streamingMsgEl?.isConnected) {
+    // Look up whichever run is currently on screen at paint time, so switching
+    // between two streaming chats within a single frame still repaints.
+    const run = currentChatRun();
+    if (run?.msg && state.runs.has(run.requestId) && isOnScreen(run.chat) && streamingMsgEl?.isConnected) {
       repaintStreaming(run.msg);
       hooks.scrollToBottom(false);
     }

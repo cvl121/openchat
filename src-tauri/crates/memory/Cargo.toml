@@ -14,6 +14,7 @@ openchat-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 regex.workspace = true
+sha2.workspace = true
 # SQLite with FTS5, compiled in: the index must not depend on what the system ships
 rusqlite = { version = "0.44", features = ["bundled"] }
 # UAX #29 word and grapheme boundaries (no data files, no dictionary)

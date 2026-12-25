@@ -27,6 +27,11 @@ test('foldText: plain ASCII is only lowercased, Cyrillic marks fold, astral char
   assert.equal(foldText('Plain ASCII 123!'), 'plain ascii 123!');
   // Cyrillic ё carries a combining diaeresis in NFD — folded like Latin accents
   assert.equal(foldText('Ёлка ПРИВЕТ'), 'елка привет');
+  // Dotted capital İ and Greek final sigma ς fold 1-for-1 identically with Rust
+  assert.equal(foldText('İstanbul'), 'istanbul');
+  assert.equal(foldText('İstanbul').length, 'İstanbul'.length);
+  assert.equal(foldText('ΟΔΟΣ'), foldText('οδος'));
+  assert.equal(foldText('ΟΔΟΣ'), 'οδοσ');
   // Astral characters (emoji, plane-2 Han) survive untouched, length preserved
   assert.equal(foldText('😀 𠀋 Café'), '😀 𠀋 cafe');
   assert.equal(foldText('😀 𠀋 Café').length, '😀 𠀋 Café'.length);

@@ -12,14 +12,16 @@ use crate::database::{
     OwnText, Passage, Source, add_source, delete_chunks, insert_passages, record_chat, record_document, source_row, transaction,
 };
 use crate::error::IndexResult;
-use crate::files::{Stat, indexed_end, read_range, tail_of};
+use crate::files::{Stat, decode_document_bytes, digest_of, hash_prefix, hex, verify_grown_prefix};
 use crate::kind::Kind;
 use crate::text::on_one_line;
 use openchat_core::DataFolder;
 use openchat_core::text::truncate_chars;
 use rusqlite::Connection;
+use sha2::Digest;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 /// The title a conversation without one goes by: the start of its first question.
 fn title_from(first_user: Option<&ChatMessage>) -> String {
@@ -41,25 +43,47 @@ fn passages_of<'a>(messages: &'a [ChatMessage], questions: &'a HashMap<i64, Stri
 }
 
 /// Bring one conversation's passages up to date. A conversation mostly grows
-/// by appended lines: when the part already indexed is still there byte for
-/// byte, only the new lines are read. Anything else (an edit, a delete, a
-/// rewrite) re-reads the file. True when the index was changed.
+/// by appended lines: when the SHA-256 digest of the part already indexed still
+/// matches byte for byte, only the new lines are read. Anything else (an edit,
+/// a delete, a rewrite) re-reads the file. True when the index was changed.
 ///
-/// `stat` is the file's state as the caller found it when it listed the folder.
-pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat: Stat) -> IndexResult<bool> {
+/// Opens the file once and takes its [`Stat`] from that handle so concurrent
+/// edits or atomic rewrites between directory listing and indexing cannot record
+/// mismatched `(size, mtime)` metadata.
+pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str) -> IndexResult<bool> {
     let full = data.assistant_chats_dir().join(file);
+    let mut handle = match File::open(&full) {
+        Ok(handle) => handle,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let stat = Stat::from_metadata(&handle.metadata()?)?;
     let known = source_row(conn, Kind::Chat, file)?;
-    if known.as_ref().is_some_and(|known| known.size == stat.size && known.mtime == stat.mtime) {
-        return Ok(false);
+    if let Some(known) = &known
+        && known.size == stat.size
+        && known.mtime == stat.mtime
+        && !known.tail.is_empty()
+    {
+        if !stat.is_recent() {
+            return Ok(false);
+        }
+        if let Some((hasher, _)) = hash_prefix(&mut handle, stat.size as u64)?
+            && hex(&hasher.finalize()) == known.tail
+        {
+            return Ok(false);
+        }
     }
 
     if let Some(known) = &known
-        && let Some(before) = indexed_end(&full, known.size, &known.tail, stat)?
+        && let Some(mut hasher) = verify_grown_prefix(&mut handle, known.size, &known.tail, stat.size)?
     {
-        let added = read_range(&full, known.size as u64, stat.size as u64)?;
+        let mut added = Vec::new();
+        (&mut handle).take((stat.size - known.size) as u64).read_to_end(&mut added)?;
         // A line still being written has no newline yet: leave it for next time
         let Some(end) = added.iter().rposition(|byte| *byte == b'\n').map(|at| at + 1) else { return Ok(false) };
         let complete = &added[..end];
+        hasher.update(complete);
+        let new_tail = hex(&hasher.finalize());
         let text = String::from_utf8_lossy(complete);
         let parsed = parse_chat_lines(&split_lines(&text), known.next_seq, false);
         let questions = {
@@ -75,8 +99,6 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat:
         } else {
             known.title.clone()
         };
-        let mut tail = before;
-        tail.extend_from_slice(complete);
         transaction(conn, |tx| {
             insert_passages(tx, known.id, &passages_of(&parsed.messages, &questions))?;
             record_chat(
@@ -86,7 +108,7 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat:
                     title,
                     size: known.size + end as i64,
                     mtime: if end == added.len() { stat.mtime } else { 0.0 }, // a partial line remains: look again
-                    tail: tail_of(&tail),
+                    tail: new_tail,
                     next_seq: parsed.next_seq,
                 },
             )
@@ -94,10 +116,14 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat:
         return Ok(true);
     }
 
-    // The whole file, an unfinished last line included: a line still being
-    // written does not parse and is skipped, and because the indexed part then
-    // does not end in a newline, the next change re-reads the file.
-    let buffer = fs::read(&full)?;
+    // Read the whole file from the same open handle, an unfinished last line included:
+    // a line still being written does not parse and is skipped, and because the indexed
+    // part then does not end in a newline, the next change re-reads the file.
+    handle.seek(SeekFrom::Start(0))?;
+    let mut buffer = Vec::new();
+    handle.read_to_end(&mut buffer)?;
+    let end_meta = handle.metadata()?;
+    let end_stat = Stat::from_metadata(&end_meta)?;
     // The conversation may have been deleted while the file was being read (its
     // index entry goes with it, see `Memory::forget_chat`): then there is nothing to index
     if !full.exists() {
@@ -108,6 +134,7 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat:
     let questions = questions_for(&parsed.messages, |_| -> IndexResult<String> { Ok(String::new()) })?;
     let title =
         if parsed.title.is_empty() { title_from(parsed.messages.iter().find(|m| m.role == Role::User)) } else { parsed.title.clone() };
+    let digest = digest_of(&buffer);
     transaction(conn, |tx| {
         // Looked up again, not taken from before the read: an entry removed in
         // the meantime must not have passages written under its old id, which the
@@ -122,27 +149,49 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str, stat:
         insert_passages(tx, id, &passages_of(&parsed.messages, &questions))?;
         record_chat(
             tx,
-            &Source { id, title, size: buffer.len() as i64, mtime: stat.mtime, tail: tail_of(&buffer), next_seq: parsed.next_seq },
+            &Source { id, title, size: buffer.len() as i64, mtime: end_stat.mtime, tail: digest, next_seq: parsed.next_seq },
         )
     })?;
     Ok(true)
 }
 
-/// Bring one document's passages up to date. A document that has changed is read whole.
-/// True when the index was changed.
-///
-/// `stat` is the file's state as the caller found it. The file is read as UTF-8; bytes that
-/// are not are replaced, not refused.
-pub(crate) fn index_document(conn: &Connection, data: &DataFolder, file: &str, stat: Stat) -> IndexResult<bool> {
+/// Bring one document's passages up to date. A document that has changed is read whole
+/// from a single open file handle. True when the index was changed.
+pub(crate) fn index_document(conn: &Connection, data: &DataFolder, file: &str) -> IndexResult<bool> {
+    let full = data.documents_dir().join(file);
+    let mut handle = match File::open(&full) {
+        Ok(handle) => handle,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let stat = Stat::from_metadata(&handle.metadata()?)?;
     let known = source_row(conn, Kind::Doc, file)?;
-    if known.as_ref().is_some_and(|known| known.size == stat.size && known.mtime == stat.mtime) {
+    if let Some(known) = &known
+        && known.size == stat.size
+        && known.mtime == stat.mtime
+        && !known.tail.is_empty()
+    {
+        if !stat.is_recent() {
+            return Ok(false);
+        }
+        if let Some((hasher, _)) = hash_prefix(&mut handle, stat.size as u64)?
+            && hex(&hasher.finalize()) == known.tail
+        {
+            return Ok(false);
+        }
+    }
+    handle.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    handle.read_to_end(&mut bytes)?;
+    let end_stat = Stat::from_metadata(&handle.metadata()?)?;
+    if !full.exists() {
         return Ok(false);
     }
-    let bytes = fs::read(data.documents_dir().join(file))?;
-    let text = String::from_utf8_lossy(&bytes);
-    let pieces = chunk_text(&text, CHUNK_CHARS);
+    let decoded = decode_document_bytes(&bytes).unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+    let pieces = chunk_text(&decoded, CHUNK_CHARS);
+    let digest = digest_of(&bytes);
     transaction(conn, |tx| {
-        let id = match &known {
+        let id = match source_row(tx, Kind::Doc, file)? {
             Some(known) => {
                 delete_chunks(tx, known.id, 0)?;
                 known.id
@@ -155,7 +204,7 @@ pub(crate) fn index_document(conn: &Connection, data: &DataFolder, file: &str, s
             .map(|(seq, piece)| Passage { seq: seq as i64, role: "", date: "", text: piece, question: None })
             .collect();
         insert_passages(tx, id, &passages)?;
-        record_document(tx, id, file, stat.size, stat.mtime)
+        record_document(tx, id, file, bytes.len() as i64, end_stat.mtime, &digest)
     })?;
     Ok(true)
 }

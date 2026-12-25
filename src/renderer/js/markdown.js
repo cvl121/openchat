@@ -38,7 +38,7 @@ function renderInline(text) {
   // in the label is already a placeholder by now, and the final restore is a
   // single pass that never looks inside restored HTML — expand it here, or
   // [`fs.readFile`](…) would render its label as a bare placeholder index.
-  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, label, url) =>
+  out = out.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s\x00]+)\)/g, (_m, label, url) =>
     protect(`<a class='md-link' href='${attrEscape(url)}'>${label.replace(/\x00(\d+)\x00/g, restore)}</a>`)
   );
 
@@ -253,7 +253,7 @@ export function renderMarkdown(raw) {
     html.push(
       `<div class='md-code'>` +
         `<div class='md-code-head'><span class='md-code-lang'>${lang}</span>` +
-        `<button class='md-code-copy' type='button' aria-label='${t('chat.copyCode')}'>${t('common.copy')}</button></div>` +
+        `<button class='md-code-copy' type='button' aria-label='${attrEscape(t('chat.copyCode'))}'>${t('common.copy')}</button></div>` +
         `<pre><code${lang ? ` class='md-lang-${lang}'` : ''}>${body}</code></pre></div>`
     );
     codeLines = [];

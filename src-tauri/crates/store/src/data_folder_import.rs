@@ -63,14 +63,14 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<bool> {
         return Err(err);
     }
     // The time is set once the writing handle is closed (a system may stamp
-    // the file again when it closes), and before the permissions, which may
-    // not allow opening the copy for it
+    // the file again when it closes). Read-only permissions from backup media
+    // are deliberately not copied: imported conversations and presets in the
+    // live data folder must remain writable and deletable.
     drop(target);
-    if let Ok(meta) = source.metadata() {
-        if let (Ok(modified), Ok(copy)) = (meta.modified(), File::options().write(true).open(to)) {
-            let _ = copy.set_modified(modified);
-        }
-        let _ = fs::set_permissions(to, meta.permissions());
+    if let Ok(meta) = source.metadata()
+        && let (Ok(modified), Ok(copy)) = (meta.modified(), File::options().write(true).open(to))
+    {
+        let _ = copy.set_modified(modified);
     }
     Ok(true)
 }
@@ -178,6 +178,7 @@ impl Store {
             Ok(())
         })?;
         copied.skipped = skipped;
+        let _ = self.rename_preset_files_to_safe_names();
 
         // Uploads of every conversation in the source, including the ones skipped
         // above: an earlier import may have brought the conversation without its

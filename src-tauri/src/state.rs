@@ -67,8 +67,10 @@ pub struct AppState {
     pub zoom: Mutex<f64>,
     /// The link a context menu was opened on, until its item is chosen.
     pub menu_link: Mutex<Option<String>>,
+    /// Kept alive across calls so Linux X11/Wayland clipboard selection ownership persists.
+    pub clipboard: Mutex<Option<arboard::Clipboard>>,
     /// Resolved when the page says it has written what it had pending (window.rs).
-    pub page_flushed: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    pub page_flushed: Mutex<Vec<tokio::sync::oneshot::Sender<()>>>,
     /// An update that is downloaded and waits to be installed (updates.rs).
     pub downloaded_update: Mutex<Option<(tauri_plugin_updater::Update, Vec<u8>)>>,
     /// Requests to a model that are under way, by request id, so that llm_stop can end one.
@@ -93,6 +95,7 @@ impl AppState {
             theme: Mutex::default(),
             zoom: Mutex::new(zoom),
             menu_link: Mutex::default(),
+            clipboard: Mutex::default(),
             page_flushed: Mutex::default(),
             downloaded_update: Mutex::default(),
             requests: Mutex::default(),
@@ -104,5 +107,21 @@ impl AppState {
         for cancel in self.requests.lock().unwrap().values() {
             cancel.cancel();
         }
+    }
+
+    /// Put `text` on the system clipboard, keeping the handle alive so selection-based Linux
+    /// clipboards continue serving paste requests after the command returns.
+    pub fn copy_text(&self, text: String) -> std::result::Result<(), arboard::Error> {
+        let mut slot = self.clipboard.lock().unwrap();
+        if let Some(clipboard) = slot.as_mut() {
+            if clipboard.set_text(text.clone()).is_ok() {
+                return Ok(());
+            }
+            *slot = None;
+        }
+        let mut clipboard = arboard::Clipboard::new()?;
+        clipboard.set_text(text)?;
+        *slot = Some(clipboard);
+        Ok(())
     }
 }

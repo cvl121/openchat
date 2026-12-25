@@ -54,9 +54,9 @@ impl Inner {
             }
             let indexed = self.database(&mut db).and_then(|conn| {
                 if is_chat {
-                    index_chat(conn, &self.data, &listed.file, listed.stat)
+                    index_chat(conn, &self.data, &listed.file)
                 } else {
-                    index_document(conn, &self.data, &listed.file, listed.stat)
+                    index_document(conn, &self.data, &listed.file)
                 }
             });
             match indexed {

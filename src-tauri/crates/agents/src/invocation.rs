@@ -100,10 +100,9 @@ pub fn invocation_for(id: &str, options: &InvocationOptions) -> Option<Invocatio
     };
     match id {
         "claude-code" => {
-            // A leading '-' could be misparsed by CLI option parsers as a flag.
-            // The limit is counted in characters: it is a round number well under any
-            // system's limit on an argument, whatever the characters are.
-            if system.chars().count() > MAX_SYSTEM_ARG_CHARS || system.starts_with('-') {
+            // A leading '-' could be misparsed by CLI option parsers as a flag, and an interior
+            // NUL byte cannot be passed in an OS argv entry.
+            if system.chars().count() > MAX_SYSTEM_ARG_CHARS || system.starts_with('-') || system.contains('\0') {
                 lead(&mut system, &mut prompt);
             }
             Some(Invocation { args: claude_code_args(options.model, &system, options.read_dirs), prompt, read_line: read_claude_code_line })

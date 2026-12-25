@@ -160,8 +160,12 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                     }
                 });
             }
-            // A reply still being streamed has nobody left to receive it
-            WindowEvent::Destroyed => handle.state::<AppState>().stop_all_requests(),
+            // A reply or browser sign-in still under way has nobody left to receive it
+            WindowEvent::Destroyed => {
+                let state = handle.state::<AppState>();
+                state.stop_all_requests();
+                state.auth.cancel_sign_in();
+            }
             _ => {}
         }
     });
@@ -175,11 +179,10 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 pub async fn flush_page(app: &AppHandle) {
     let Some(window) = main_window(app) else { return };
     let (done, wait) = tokio::sync::oneshot::channel();
-    *app.state::<AppState>().page_flushed.lock().unwrap() = Some(done);
+    app.state::<AppState>().page_flushed.lock().unwrap().push(done);
     if window.emit(events::APP_BEFORE_CLOSE, ()).is_ok() {
         let _ = tokio::time::timeout(CLOSE_FLUSH, wait).await;
     }
-    app.state::<AppState>().page_flushed.lock().unwrap().take();
 }
 
 // ------------------------------------------------------------------------ zoom

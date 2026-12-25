@@ -18,7 +18,7 @@
 //! does not say comes from the defaults.
 
 use crate::Store;
-use crate::file_names::{basename, file_names, has_extension, strip_extension};
+use crate::file_names::{basename, file_names, strip_extension};
 use crate::js_compat;
 use crate::json_format::{Object, object, stringify_pretty};
 use crate::settings::default_generation_params;
@@ -204,19 +204,27 @@ impl Store {
     /// command resolves to it.
     pub fn delete_preset(&self, name: &str) -> Result<bool> {
         let dir = self.data.presets_dir();
-        let direct = safe_child(&dir, &format!("{}.json", sanitize_filename(name)))?;
-        if direct.exists() {
+        let safe = sanitize_filename(name);
+        let direct = safe_child(&dir, &format!("{safe}.json"))?;
+        let matches_name = |path: &Path, stem: &str| -> bool {
+            fs::read(path)
+                .ok()
+                .and_then(|bytes| parse_json(&String::from_utf8_lossy(&bytes)).ok())
+                .is_some_and(|raw| !raw.is_null() && name_in(&raw, stem) == name)
+        };
+        if direct.exists() && matches_name(&direct, &safe) {
             self.data.remove_file(&direct)?;
             return Ok(true);
         }
-        // An imported preset file may not be named after the name written in it: find it by content.
+        // An imported or colliding preset file may not sit at `<safe>.json`: find it by its
+        // effective listed name (explicit `name`, or filename stem when `name` is absent).
         for file in file_names(&dir)? {
-            if !has_extension(&file, ".json") {
+            let Some(stem) = strip_extension(&file, ".json") else {
                 continue;
-            }
-            let raw = fs::read(dir.join(&file)).ok().and_then(|bytes| parse_json(&String::from_utf8_lossy(&bytes)).ok());
-            if raw.as_ref().and_then(|raw| raw.get("name")).is_some_and(|found| found == name) {
-                self.data.remove_file(&safe_child(&dir, &file)?)?;
+            };
+            let full = safe_child(&dir, &file)?;
+            if matches_name(&full, stem) {
+                self.data.remove_file(&full)?;
                 return Ok(true);
             }
         }

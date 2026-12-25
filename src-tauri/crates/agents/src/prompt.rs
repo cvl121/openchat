@@ -84,7 +84,14 @@ fn join_blocks(messages: &[&Value]) -> String {
 ///
 /// A message whose `content` is not text is left out.
 pub fn prompt_from_messages(messages: &[Value]) -> Prompt {
-    let list: Vec<&Value> = messages.iter().filter(|m| m.get("content").is_some_and(Value::is_string)).collect();
+    let list: Vec<&Value> = messages
+        .iter()
+        .filter(|m| {
+            m.get("content").is_some_and(Value::is_string)
+                || attachment_count(m.get("images")) > 0
+                || attachment_count(m.get("files")) > 0
+        })
+        .collect();
     let mut start = 0;
     let mut system = Vec::new();
     // Stop at volatile system blocks (e.g. turn-1 recalled passages) so they stay
@@ -112,7 +119,9 @@ pub fn prompt_from_messages(messages: &[Value]) -> Prompt {
         parts.push(format!("<conversation>\n{}\n</conversation>", join_blocks(history)));
         parts.push("Latest message from the user:".to_owned());
     }
-    parts.push(format!("{}{}", js_trim(content(rest[last])), attachment_note(rest[last])));
+    let last_text = js_trim(content(rest[last]));
+    let last_note = attachment_note(rest[last]);
+    parts.push(if last_text.is_empty() { last_note.trim_start_matches('\n').to_owned() } else { format!("{last_text}{last_note}") });
     for message in after {
         parts.push(if role(message) == Some("assistant") {
             format!("Your reply so far, to be continued from where it stops:\n{}", content(message))

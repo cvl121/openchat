@@ -205,6 +205,7 @@ pub async fn llm_complete(
     let tracked = track(&state, Some(&id), "llm:complete")?;
     let mut config = config;
     if let Some(object) = config.as_object_mut() {
+        object.insert("noDataAccess".to_owned(), Value::Bool(true));
         let params = object.entry("params").or_insert_with(|| json!({}));
         if !params.is_object() {
             *params = json!({});

@@ -284,7 +284,7 @@ export function externalLink(url) {
   return el(
     'a',
     {
-      href: '#',
+      href: url,
       style: { color: 'var(--accent)' },
       onclick: (e) => {
         e.preventDefault();

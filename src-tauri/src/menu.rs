@@ -159,8 +159,10 @@ pub fn on_event(app: &AppHandle, event: MenuEvent) {
         }
         "link:copy" => {
             // The link the menu was opened on (command context_menu_link, commands/app.rs)
-            if let Some(url) = app.state::<AppState>().menu_link.lock().unwrap().take()
-                && let Err(err) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(url))
+            let state = app.state::<AppState>();
+            let url = state.menu_link.lock().unwrap().take();
+            if let Some(url) = url
+                && let Err(err) = state.copy_text(url)
             {
                 eprintln!("[menu] could not copy the link: {err}");
             }

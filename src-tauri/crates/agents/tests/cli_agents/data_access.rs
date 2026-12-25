@@ -119,6 +119,17 @@ async fn send_message_codex_cli_with_data_access_it_is_told_where_the_folders_ar
     assert!(!with.args.iter().any(|arg| *arg == text(root.join("user")) || *arg == text(root.clone())));
 }
 
+#[tokio::test]
+async fn send_message_with_no_data_access_flag_suppresses_tools_and_folders_even_when_switch_is_on() {
+    let (bench, _, _) = bench_with_data();
+    bench.switch(true, true);
+    bench.fake.script(Script::says(claude_stream("Title")));
+    bench.ask(hi(), json!({ "provider": "claude-code", "noDataAccess": true })).await.unwrap();
+    let call = bench.fake.calls().last().unwrap().clone();
+    assert_eq!(call.arg_after("--tools"), "");
+    assert!(!call.has("--add-dir") && !call.has("--system-prompt"));
+}
+
 #[test]
 fn data_access_note_says_nothing_where_there_is_no_folder_to_name() {
     assert_eq!(data_access_note(&[]), "");

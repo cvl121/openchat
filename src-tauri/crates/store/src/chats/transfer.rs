@@ -167,6 +167,9 @@ fn read_foreign_chat(text: &str, folder: &str) -> Result<ForeignChat> {
             Some(date) => date.clone(),
         };
         let mut out = object(json!({ "name": name, "is_user": is_user, "mes": mes, "send_date": send_date }));
+        if truthy(line.get("is_system")) {
+            out.insert("is_system".to_owned(), Value::Bool(true));
+        }
         if let Some(swipes) = line.get("swipes").and_then(Value::as_array).filter(|swipes| !swipes.is_empty()) {
             out.insert("swipes".to_owned(), swipes.iter().map(js_compat::string).collect());
             let chosen =
@@ -333,6 +336,10 @@ mod tests {
                 r#"{"name":"Guide","is_user":false,"mes":"named","send_date":"2025-05-01","extra":{"k":1}}"#,
                 r#"{"name":"Assistant","is_user":false,"mes":"odd extra","send_date":""}"#,
             ]
+        );
+        assert_eq!(
+            imported_lines("{}\n{\"mes\":\"note\",\"is_user\":false,\"is_system\":true}\n"),
+            [r#"{"name":"Assistant","is_user":false,"mes":"note","send_date":"","is_system":true}"#]
         );
     }
 

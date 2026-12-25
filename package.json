@@ -13,7 +13,7 @@
     "test": "node --test tests/*.test.js && cargo test --manifest-path src-tauri/Cargo.toml --workspace",
     "test:js": "node --test tests/*.test.js",
     "test:e2e": "cargo build --manifest-path src-tauri/Cargo.toml --features e2e && node --test tests/e2e/*.e2e.js",
-    "lint": "eslint src tests src-tauri/crates .github/scripts && cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings",
+    "lint": "eslint src tests src-tauri/crates .github/scripts && cargo fmt --manifest-path src-tauri/Cargo.toml --all --check && cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets --all-features -- -D warnings",
     "dist": "tauri build"
   },
   "license": "AGPL-3.0-only",

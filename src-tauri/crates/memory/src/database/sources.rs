@@ -19,7 +19,7 @@ pub(crate) struct Source {
     pub size: i64,
     /// The file's modification time when it was indexed, in milliseconds since 1970.
     pub mtime: f64,
-    /// A conversation's last indexed bytes in hex; empty for a document.
+    /// The SHA-256 digest of the indexed bytes `[0 .. size]`, in hex.
     pub tail: String,
     /// The `seq` the next message of a conversation will have; 0 for a document.
     pub next_seq: i64,
@@ -63,10 +63,9 @@ pub(crate) fn record_chat(conn: &Connection, chat: &Source) -> IndexResult<()> {
     Ok(())
 }
 
-/// Record what a document's file looked like when its passages were written. A document has
-/// no `tail` and no `next_seq`: it is read whole whenever it changes.
-pub(crate) fn record_document(conn: &Connection, id: i64, title: &str, size: i64, mtime: f64) -> IndexResult<()> {
-    conn.execute("UPDATE sources SET title = ?1, size = ?2, mtime = ?3 WHERE id = ?4", params![title, size, mtime, id])?;
+/// Record what a document's file looked like when its passages were written.
+pub(crate) fn record_document(conn: &Connection, id: i64, title: &str, size: i64, mtime: f64, tail: &str) -> IndexResult<()> {
+    conn.execute("UPDATE sources SET title = ?1, size = ?2, mtime = ?3, tail = ?4 WHERE id = ?5", params![title, size, mtime, tail, id])?;
     Ok(())
 }
 

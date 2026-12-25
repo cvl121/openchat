@@ -16,11 +16,19 @@ use serde_json::{Map, Value, json};
 
 /// A message's `content` for the Chat Completions format: the text as it is, or a list of parts
 /// once there is an image or a file. `None` where the message has no content at all.
+/// Direct OpenAI and NanoGPT reject `image_url`/`file` parts on `assistant` turns; OpenRouter
+/// accepts them for multimodal image-editing continuity.
 fn openai_content(message: &Value, config: &Config) -> Option<Value> {
     let files = pdf_files(message, config);
     let images = images(message);
     if images.is_empty() && files.is_empty() {
         return message.get("content").cloned();
+    }
+    if has_role(message, "assistant") && config.provider() != "openrouter" {
+        if truthy(message.get("content")) {
+            return message.get("content").cloned();
+        }
+        return Some(json!("[Generated image]"));
     }
     let mut parts = Vec::new();
     if truthy(message.get("content")) {
@@ -47,7 +55,7 @@ fn mark_openrouter_cache(sent: &mut [Value], messages: &[Value]) {
     // src/renderer/js/promptBuilder.js), so mark its end.
     if let Some(first) = sent.first_mut()
         && has_role(first, "system")
-        && let Some(content) = first.get_mut("content").filter(|content| content.is_string())
+        && let Some(content) = first.get_mut("content").filter(|content| content.as_str().is_some_and(|text| !text.is_empty()))
     {
         *content = json!([{ "type": "text", "text": content.take(), "cache_control": cache_breakpoint() }]);
     }

@@ -8,7 +8,7 @@
 //! extension), shared with the data-folder import.
 
 use crate::database::passages_per_document;
-use crate::files::{Stat, list_files};
+use crate::files::{decode_document_bytes, list_files};
 use crate::indexing::index_document;
 use crate::kind::Kind;
 use crate::state::Inner;
@@ -112,8 +112,11 @@ impl Inner {
             return Err(t!("errors.documentTooLarge", name = name, mb = MAX_DOCUMENT_BYTES / 1024 / 1024).into());
         }
         let buffer = fs::read(source)?;
-        // A NUL byte means this is not text, whatever the extension says
-        if buffer[..buffer.len().min(8192)].contains(&0) {
+        if buffer.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err(t!("errors.documentTooLarge", name = name, mb = MAX_DOCUMENT_BYTES / 1024 / 1024).into());
+        }
+        // A NUL byte in a non-UTF-16 file means this is not text, whatever the extension says
+        if decode_document_bytes(&buffer).is_none() {
             return Err(unsupported());
         }
         let documents = data.documents_dir();
@@ -124,10 +127,16 @@ impl Inner {
         let mut db = self.lock_db();
         let file = free_document_name(&documents, &name);
         let dest = safe_child(&documents, &file)?;
-        fs::OpenOptions::new().write(true).create_new(true).open(&dest)?.write_all(&buffer)?;
-        let stat = Stat::of(&dest)?;
+        let written = fs::OpenOptions::new().write(true).create_new(true).open(&dest).and_then(|mut out| {
+            out.write_all(&buffer)?;
+            out.sync_all()
+        });
+        if let Err(err) = written {
+            let _ = fs::remove_file(&dest);
+            return Err(err.into());
+        }
         let conn = self.database(&mut db)?;
-        index_document(conn, data, &file, stat)?;
+        index_document(conn, data, &file)?;
         Ok(AddedDocument { file })
     }
 

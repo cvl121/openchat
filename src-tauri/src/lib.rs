@@ -37,7 +37,15 @@ pub(crate) fn quit(app: &AppHandle) {
 fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = match custom_dir {
         Some(dir) => dir,
-        None => data_dir::default_dir(app)?,
+        None => {
+            let dir = data_dir::default_dir(app)?;
+            // Also lock `.instance.lock` on the default folder so a second process started
+            // with `--user-data-dir=<default_dir>` cannot share it with this one.
+            if !data_dir::lock(&dir) {
+                return Err("the data folder is already open in another OpenChat process".into());
+            }
+            dir
+        }
     };
     let version = app.package_info().version.to_string();
     // Provider requests, the update check and the sign-in follow the system proxy
@@ -49,8 +57,11 @@ fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<()
     // secret service; and in a build for the end-to-end tests, which must not
     // ask the user's keychain for anything)
     let keychain = secrets::KeychainBox::new(&data_dir);
-    let secrets: Option<Arc<dyn SecretBox>> =
-        (!cfg!(feature = "e2e") && keychain.available()).then(|| Arc::new(keychain) as Arc<dyn SecretBox>);
+    let has_keystore = !cfg!(feature = "e2e") && keychain.available();
+    if !cfg!(feature = "e2e") && cfg!(target_os = "linux") && !has_keystore {
+        secrets::migrate_unkeyed_linux(&data_dir);
+    }
+    let secrets: Option<Arc<dyn SecretBox>> = has_keystore.then(|| Arc::new(keychain) as Arc<dyn SecretBox>);
     let state = AppState::new(data, fetch, secrets)?;
 
     // Menu labels and this side's error messages follow the UI language. The
@@ -71,6 +82,7 @@ fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<()
     window::apply_theme(app, theme.as_deref()); // before the window is made
     menu::install(app);
     window::create_window(app)?;
+    #[cfg(not(feature = "e2e"))]
     updates::start_daily_checks(app);
     #[cfg(feature = "e2e")]
     e2e::start(app);
@@ -195,7 +207,10 @@ fn shutdown(app: &AppHandle) {
     }
     state.agents.kill_all();
     state.memory.close();
-    // An update that was downloaded but not restarted into is still applied
+    // On macOS and Linux AppImage, an update that was downloaded but not restarted into is
+    // quietly put in place for the next start. On Windows, `update.install` spawns the NSIS
+    // installer UI and relaunches the app, so Windows updates install only on "Restart now".
+    #[cfg(not(windows))]
     if let Err(err) = updates::apply_downloaded(app) {
         eprintln!("[updates] could not install the downloaded update: {err}");
     }

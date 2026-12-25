@@ -40,13 +40,24 @@ pub(crate) fn has_reference_prices(provider: &str) -> bool {
     OPENROUTER_VENDOR_TO_PROVIDER.iter().any(|(_, native)| *native == provider)
 }
 
-/// "claude-opus-4.8", "claude-opus-4-8", and dated snapshots share one key.
+/// "claude-opus-4.8", "claude-opus-4-8", and dated snapshots ("-YYYYMMDD" or "-YYYY-MM-DD") share one key.
 fn normalize_model_id(id: &str) -> String {
     let id = id.to_lowercase().replace('.', "-");
-    let bytes = id.as_bytes();
-    // A trailing "-" and eight digits: the date of a snapshot
-    let dated = bytes.len() >= 9 && bytes[bytes.len() - 9] == b'-' && bytes[bytes.len() - 8..].iter().all(u8::is_ascii_digit);
-    if dated { id[..id.len() - 9].to_owned() } else { id }
+    let b = id.as_bytes();
+    // A trailing "-YYYY-MM-DD": OpenAI dated snapshots such as "gpt-4.1-2025-04-14"
+    let hyphen_dated = b.len() >= 11
+        && b[b.len() - 11] == b'-'
+        && b[b.len() - 6] == b'-'
+        && b[b.len() - 3] == b'-'
+        && b[b.len() - 10..b.len() - 6].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 5..b.len() - 3].iter().all(u8::is_ascii_digit)
+        && b[b.len() - 2..].iter().all(u8::is_ascii_digit);
+    if hyphen_dated {
+        return id[..b.len() - 11].to_owned();
+    }
+    // A trailing "-" and eight digits: Anthropic dated snapshots
+    let compact_dated = b.len() >= 9 && b[b.len() - 9] == b'-' && b[b.len() - 8..].iter().all(u8::is_ascii_digit);
+    if compact_dated { id[..b.len() - 9].to_owned() } else { id }
 }
 
 /// What the list knows of one model.

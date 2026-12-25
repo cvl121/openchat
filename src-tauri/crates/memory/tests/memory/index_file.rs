@@ -52,7 +52,7 @@ fn an_index_with_another_schema_version_is_built_again() {
     env.memory.close();
     let conn = rusqlite::Connection::open(&db).unwrap();
     let version: String = conn.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| row.get(0)).unwrap();
-    assert_eq!(version, "2");
+    assert_eq!(version, "3");
 }
 
 #[test]

@@ -186,7 +186,10 @@ export function buildMessages({
   const retrievedKept = [];
   let retrievedBlock = '';
   if (history.some((m) => m.role === 'user')) {
-    let retrievedBudget = contextSize > 0 ? Math.floor(contextSize * RETRIEVED_BUDGET_FRACTION) : Infinity;
+    let retrievedBudget =
+      contextSize > 0
+        ? Math.min(Math.floor(contextSize * RETRIEVED_BUDGET_FRACTION), Math.max(0, contextSize - maxResponseTokens))
+        : Infinity;
     const parts = [];
     retrieved.forEach((passage, index) => {
       const text = `[${parts.length + 1}] ${passage.label}\n${passage.text}`;
@@ -207,24 +210,38 @@ export function buildMessages({
   // Fit the window: what is always sent is counted first, then messages are
   // kept from the newest back for as long as there is room. The newest one is
   // kept no matter what.
+  const fullHistory = history;
+  const trimToWindow = (extraFixed) => {
+    const fixedTokens = messages.reduce((sum, m) => sum + tokensOf(m), 0) + estimateTokens(note) + extraFixed;
+    let budget = contextSize - maxResponseTokens - fixedTokens;
+    const kept = [];
+    for (let i = fullHistory.length - 1; i >= 0; i--) {
+      const cost = tokensOf(fullHistory[i]);
+      if (kept.length && budget < cost) break;
+      budget -= cost;
+      kept.unshift(fullHistory[i]);
+    }
+    return {
+      kept,
+      trimmed: fullHistory.length - kept.length,
+      overflow: budget < 0 ? -budget : 0,
+    };
+  };
   let trimmedCount = 0;
   let overflowTokens = 0;
   if (contextSize > 0) {
-    const fixedTokens =
-      messages.reduce((sum, m) => sum + tokensOf(m), 0) + estimateTokens(note) + estimateTokens(retrievedBlock);
-    let budget = contextSize - maxResponseTokens - fixedTokens;
-    const kept = [];
-    for (let i = history.length - 1; i >= 0; i--) {
-      const cost = tokensOf(history[i]);
-      if (kept.length && budget < cost) break;
-      budget -= cost;
-      kept.unshift(history[i]);
+    let fit = trimToWindow(estimateTokens(retrievedBlock));
+    // If trimming left no user message (e.g. a huge partial reply being
+    // continued), no retrieved passages will be sent: do not charge their
+    // tokens against the budget or stats.overflowTokens.
+    if (retrievedBlock && !fit.kept.some((m) => m.role === 'user')) {
+      retrievedBlock = '';
+      retrievedKept.length = 0;
+      fit = trimToWindow(0);
     }
-    trimmedCount = history.length - kept.length;
-    history = kept;
-    // Less than nothing left: what is always sent plus the newest message
-    // exceed the window on their own
-    if (budget < 0) overflowTokens = -budget;
+    history = fit.kept;
+    trimmedCount = fit.trimmed;
+    overflowTokens = fit.overflow;
   }
   messages.push(...history);
 
@@ -272,7 +289,9 @@ export function buildMessages({
 export function summaryAfterRemoval(summary, from, count, remaining) {
   if (!summary || count <= 0) return summary ?? null;
   const upTo = summary.upToIndex ?? 0;
-  if (from >= upTo) return summary;
+  if (upTo <= 0) return null;
+  if (from >= upTo) return remaining <= upTo ? null : summary;
   if (from + count > upTo || remaining <= from) return null;
-  return { ...summary, upToIndex: upTo - count };
+  const nextUpTo = upTo - count;
+  return nextUpTo > 0 && remaining > nextUpTo ? { ...summary, upToIndex: nextUpTo } : null;
 }

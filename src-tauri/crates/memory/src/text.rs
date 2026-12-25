@@ -121,6 +121,13 @@ pub(crate) fn segment_text(text: &str) -> String {
 /// 予 followed by 算 (see `match_phrase`): it finds the word wherever it is
 /// written, inside a longer one too, and needs no dictionary to do it.
 pub(crate) fn index_text(text: &str) -> String {
+    let composed;
+    let text = if unicode_normalization::is_nfc(text) {
+        text
+    } else {
+        composed = text.nfc().collect::<String>();
+        &composed
+    };
     if !text.chars().any(is_unspaced) {
         return text.to_owned();
     }
@@ -246,8 +253,8 @@ mod tests {
         // A Latin word next to it is one word still, and is set apart from it
         assert_eq!(index_text("Flywayを使う"), "Flyway を 使 う ");
         assert_eq!(index_text("v2.1は snake_case です。"), "v2.1 は  snake_case  で す 。");
-        // A combining mark stays with its letter
-        assert_eq!(index_text("か\u{3099}き"), "か\u{3099} き ");
+        // Decomposed voiced kana is composed to NFC so it matches `tokens` / `match_phrase`
+        assert_eq!(index_text("か\u{3099}き"), "が き ");
         assert_eq!(index_text("ที่นี่"), "ที่ นี่ ");
     }
 

@@ -116,3 +116,29 @@ fn a_conversation_deleted_and_then_brought_back_by_an_import_takes_writes_again(
     assert_eq!(texts(&store.load_chat("Assistant", &chat.file).unwrap().messages), ["before", "after"]);
     assert_eq!(store.list_chats("Assistant").unwrap().iter().find(|listed| listed.file == chat.file).unwrap().message_count, 2);
 }
+
+#[test]
+fn conversations_imported_from_read_only_backup_media_stay_writable() {
+    let (_dir, store) = fresh();
+    let src_dir = tempfile::tempdir().unwrap();
+    let src = src_dir.path();
+    let src_chats = src.join("chats").join("Assistant");
+    fs::create_dir_all(&src_chats).unwrap();
+    let backup_chat = src_chats.join("readonly.jsonl");
+    write_lines(&backup_chat, &[json!({ "character_name": "Assistant" }), json!({ "name": "User", "is_user": true, "mes": "first" })]);
+    let mut perms = fs::metadata(&backup_chat).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&backup_chat, perms).unwrap();
+
+    assert_eq!(store.import_data_folder(src).unwrap().chats, 1);
+
+    // Cleanup helper so temp_dir removal on Windows doesn't hit read-only on `backup_chat`
+    let mut clear_ro = fs::metadata(&backup_chat).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    clear_ro.set_readonly(false);
+    let _ = fs::set_permissions(&backup_chat, clear_ro);
+
+    store.append_message("Assistant", "readonly.jsonl", &json!({ "name": "Assistant", "is_user": false, "mes": "second" })).unwrap();
+    assert_eq!(texts(&store.load_chat("Assistant", "readonly.jsonl").unwrap().messages), ["first", "second"]);
+    store.delete_chat("Assistant", "readonly.jsonl").unwrap();
+}

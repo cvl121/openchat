@@ -128,6 +128,7 @@ pub use options::{Exclude, SearchOptions};
 
 use database::{count_passages, count_sources};
 use kind::Kind;
+use openchat_core::data_folder::listed_child;
 use openchat_core::{DataFolder, Result};
 use serde::Serialize;
 use state::Inner;
@@ -198,7 +199,9 @@ impl Memory {
     /// Drop a deleted conversation from the index at once: it must not be recalled again.
     /// `file` is its name in `chats/Assistant/`; one that is not indexed is not an error.
     pub fn forget_chat(&self, file: &str) -> Result<()> {
-        Ok(self.inner.forget(Kind::Chat, file)?)
+        let full = listed_child(&self.data.assistant_chats_dir(), file)?;
+        let name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok(self.inner.forget(Kind::Chat, &name)?)
     }
 
     /// How much the index holds, and whether a sync is under way (or has been asked for and is

@@ -96,6 +96,27 @@ async fn reasoning_deltas_stream_via_on_reasoning_and_stay_out_of_the_content() 
     assert_eq!(heard.reasoning(), ["hmm, ", "let me think"]);
     assert_eq!(full, "The answer.");
     assert_eq!(heard.chunks(), ["The answer."]);
+
+    // DeepSeek / NanoGPT / vLLM style `reasoning_content` deltas and empty `"usage": {}` objects
+    let compat = Server::answering(|_| {
+        event_stream(&[
+            json!({ "choices": [{ "delta": { "reasoning_content": "step 1" } }], "usage": {} }),
+            json!({ "choices": [{ "delta": { "content": "done" }, "finish_reason": "stop" }], "usage": {} }),
+        ])
+    });
+    let compat_heard = Heard::default();
+    assert_eq!(compat.send_to(user("hi"), config(json!({ "provider": "nanogpt" })), &compat_heard.callbacks()).await.unwrap(), "done");
+    assert_eq!(compat_heard.reasoning(), ["step 1"]);
+    assert_eq!(compat_heard.usage(), None);
+}
+
+#[tokio::test]
+async fn non_streaming_200_error_payloads_surface_as_errors_instead_of_empty_replies() {
+    let payload = json!({ "error": { "message": "Upstream provider overloaded", "code": 502 } });
+    let server = Server::answering(move |_| Response::json(200, &payload));
+    let err = server.llm.test_connection(&config(json!({}))).await.unwrap_err();
+    assert_eq!(err.status, 502);
+    assert!(err.message.contains("Upstream provider overloaded"), "{}", err.message);
 }
 
 #[tokio::test]

@@ -52,17 +52,20 @@ pub fn handle<R: tauri::Runtime>(context: UriSchemeContext<'_, R>, request: Requ
     let uri_path = request.uri().path().to_owned();
     // Off the thread the webview calls on: an image can be several megabytes
     tauri::async_runtime::spawn_blocking(move || {
-        let response = upload_path(&data, &uri_path).and_then(|file| Some((content_type(&file), std::fs::read(&file).ok()?))).map_or_else(
-            not_found,
-            |(mime, bytes)| {
-                Response::builder()
-                    .header("Content-Type", mime)
-                    .header("X-Content-Type-Options", "nosniff")
-                    .header("Cache-Control", "no-store")
-                    .body(bytes)
-                    .expect("a plain response")
-            },
-        );
+        let response = upload_path(&data, &uri_path)
+            .filter(|file| std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()))
+            .and_then(|file| Some((content_type(&file), std::fs::read(&file).ok()?)))
+            .map_or_else(
+                not_found,
+                |(mime, bytes)| {
+                    Response::builder()
+                        .header("Content-Type", mime)
+                        .header("X-Content-Type-Options", "nosniff")
+                        .header("Cache-Control", "no-store")
+                        .body(bytes)
+                        .expect("a plain response")
+                },
+            );
         responder.respond(response);
     });
 }
@@ -102,5 +105,19 @@ mod tests {
         assert_eq!(content_type(Path::new("a.jpeg")), "image/jpeg");
         assert_eq!(content_type(Path::new("a.html")), "application/octet-stream");
         assert_eq!(content_type(Path::new("noext")), "application/octet-stream");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_inside_uploads_are_not_regular_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataFolder::new(dir.path());
+        std::fs::create_dir_all(data.uploads_dir()).unwrap();
+        let secret = dir.path().join("secret.png");
+        std::fs::write(&secret, b"secret").unwrap();
+        let link = data.uploads_dir().join("linked.png");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let resolved = upload_path(&data, "/uploads/linked.png").unwrap();
+        assert!(!std::fs::symlink_metadata(&resolved).is_ok_and(|meta| meta.is_file()));
     }
 }

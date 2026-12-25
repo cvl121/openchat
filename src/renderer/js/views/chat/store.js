@@ -44,6 +44,7 @@
 import { toast } from '../../toast.js';
 import { state } from '../../state.js';
 import { devLog } from '../../devLog.js';
+import { runForChat } from '../../runs.js';
 import { t } from '../../../../shared/i18n.js';
 import { withoutStreamingFlag } from '../../messages.js';
 import { isDeleted, newMessages } from './session.js';
@@ -86,14 +87,58 @@ export async function persistChat(chat = state.currentChat) {
 }
 
 /**
+ * Reconstruct an existing message's pre-attempt state while a run (regenerate,
+ * swipe, continue) is actively mutating it in memory, so a mid-stream metadata
+ * save never commits cleared or half-streamed text to disk.
+ */
+function snapshotBeforeRun(msg, run) {
+  const copy = structuredClone(withoutStreamingFlag(msg));
+  if (run.pushedSwipe && copy.swipes?.length > 1) {
+    copy.swipes.pop();
+    copy.swipe_id = copy.swipes.length - 1;
+    copy.mes = copy.swipes[copy.swipe_id];
+  } else if (run.prevMes != null) {
+    copy.mes = run.prevMes;
+    if (copy.swipes) copy.swipes[copy.swipe_id ?? 0] = run.prevMes;
+  }
+  if (run.prevDate) copy.send_date = run.prevDate;
+  if (run.prevSources !== undefined) {
+    copy.extra = copy.extra ?? {};
+    copy.extra.sources = structuredClone(run.prevSources);
+  } else if (copy.extra?.sources) {
+    delete copy.extra.sources;
+  }
+  if (run.prevAttachments !== undefined) {
+    if (run.prevAttachments) {
+      copy.extra = copy.extra ?? {};
+      copy.extra.attachments = structuredClone(run.prevAttachments);
+    } else if (copy.extra?.attachments) {
+      delete copy.extra.attachments;
+    }
+  }
+  if (run.prevCost !== undefined) {
+    if (run.prevCost) {
+      copy.extra = copy.extra ?? {};
+      copy.extra.cost = structuredClone(run.prevCost);
+    } else if (copy.extra?.cost) {
+      delete copy.extra.cost;
+    }
+  }
+  return copy;
+}
+
+/**
  * Save a change to the conversation's metadata (title, instructions, summary,
- * model) without disturbing a reply being streamed: a message still waiting
- * to be appended stays out of the rewrite, so that the finishing run's append
- * cannot write it a second time.
+ * model) without disturbing a reply being streamed: a brand-new message still
+ * waiting to be appended stays out of the rewrite, and an existing message
+ * being regenerated/swiped/continued is written in its pre-attempt state.
  */
 export async function persistChatMetadata(chat) {
   if (!chat) return false;
-  const messages = chat.messages.filter((m) => !newMessages.has(m)).map((m) => withoutStreamingFlag(m));
+  const activeRun = runForChat(chat);
+  const messages = chat.messages
+    .filter((m) => !newMessages.has(m))
+    .map((m) => (activeRun && m === activeRun.msg ? snapshotBeforeRun(m, activeRun) : withoutStreamingFlag(m)));
   return guardedWrite(chat, () => window.tavern.chats.rewrite(chat.file, chat.metadata, messages));
 }
 

@@ -148,8 +148,9 @@ function bindShortcuts() {
     if (e.key === 'Escape') {
       // Escape that cancels an IME composition is not a request to stop
       if (e.isComposing || e.keyCode === 229) return;
-      // A modal owns Escape while it's open; don't also stop generation
-      if (isCurrentChatGenerating() && !document.querySelector('.modal-overlay')) stopGeneration();
+      // A modal owns Escape while it's open, and non-chat views (Settings)
+      // must not cancel background generation of `state.currentChat`
+      if (state.view === 'chat' && isCurrentChatGenerating() && !document.querySelector('.modal-overlay')) stopGeneration();
       return;
     }
     // Ctrl+Tab / Ctrl+Shift+Tab: next / previous conversation

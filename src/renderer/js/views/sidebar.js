@@ -11,6 +11,7 @@
 import { el, clear, keyboardClickable, uiZoom, IS_MAC, MOD } from '../util.js';
 import { relativeDate, conversationTitle } from '../format.js';
 import { confirmDialog, promptDialog } from '../dialogs.js';
+import { toast } from '../toast.js';
 import { state, scheduleSettingsSave } from '../state.js';
 import { runFor } from '../runs.js';
 import { isUnread } from '../unread.js';
@@ -58,7 +59,9 @@ export function initSidebar(lent) {
     document.body.classList.add('sidebar-resizing');
     const move = (ev) => {
       // The pointer is in viewport pixels; the width applies inside the zoomed body
-      const width = Math.round(Math.min(480, Math.max(200, ev.clientX / uiZoom())));
+      const zoom = uiZoom();
+      const maxWidth = Math.max(200, Math.min(480, Math.floor((window.innerWidth / zoom) * 0.45)));
+      const width = Math.round(Math.min(maxWidth, Math.max(200, ev.clientX / zoom)));
       document.documentElement.style.setProperty('--sidebar-width', `${width}px`);
       state.settings.sidebarWidth = width;
     };
@@ -250,7 +253,11 @@ function conversationRow(convo, isPinned) {
       // One line per conversation: the date heading above places it in time,
       // and the exact age and size are a hover away
       title: `${relativeDate(convo.mtime)} · ${t('common.nMessages', { count: convo.messageCount })}`,
-      onclick: () => hooks.openConversation(convo.file),
+      onclick: () => {
+        Promise.resolve(hooks.openConversation(convo.file)).catch((err) => {
+          toast(t('chat.openFailed', { name: conversationTitle(convo), msg: err.message }), 'error');
+        });
+      },
     },
     el('div', { class: 'conv-name' }, conversationTitle(convo)),
     rowIndicator({
@@ -315,6 +322,7 @@ function showMenu({ x, y }, items) {
     menu.remove();
     document.removeEventListener('mousedown', onDown, true);
     document.removeEventListener('keydown', onKey, true);
+    document.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('blur', onBlur);
     // Hand focus back to the trigger however the menu closed (item click,
     // outside click, Escape) — a following click on a focusable target still
@@ -323,6 +331,7 @@ function showMenu({ x, y }, items) {
   };
   dismissActiveMenu = dismiss;
   const onBlur = () => dismiss({ restoreFocus: false });
+  const onScroll = () => dismiss({ restoreFocus: false });
   const onDown = (e) => {
     if (!menu.contains(e.target)) dismiss();
   };
@@ -346,6 +355,7 @@ function showMenu({ x, y }, items) {
   };
   document.addEventListener('mousedown', onDown, true);
   document.addEventListener('keydown', onKey, true);
+  document.addEventListener('scroll', onScroll, true);
   window.addEventListener('blur', onBlur);
   menu.querySelector('.ctx-menu-item')?.focus();
 }
