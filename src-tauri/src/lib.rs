@@ -82,8 +82,9 @@ fn startup(app: &AppHandle, custom_dir: Option<std::path::PathBuf>) -> Result<()
     window::apply_theme(app, theme.as_deref()); // before the window is made
     menu::install(app);
     window::create_window(app)?;
-    #[cfg(not(feature = "e2e"))]
-    updates::start_daily_checks(app);
+    if !cfg!(feature = "e2e") {
+        updates::start_daily_checks(app);
+    }
     #[cfg(feature = "e2e")]
     e2e::start(app);
     Ok(())
@@ -210,8 +211,9 @@ fn shutdown(app: &AppHandle) {
     // On macOS and Linux AppImage, an update that was downloaded but not restarted into is
     // quietly put in place for the next start. On Windows, `update.install` spawns the NSIS
     // installer UI and relaunches the app, so Windows updates install only on "Restart now".
-    #[cfg(not(windows))]
-    if let Err(err) = updates::apply_downloaded(app) {
+    if !cfg!(windows)
+        && let Err(err) = updates::apply_downloaded(app)
+    {
         eprintln!("[updates] could not install the downloaded update: {err}");
     }
 }
