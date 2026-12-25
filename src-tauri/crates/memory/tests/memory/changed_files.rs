@@ -67,6 +67,7 @@ fn editing_an_earlier_message_and_then_appending_still_purges_the_old_text() {
 
     // After sync, the old text must be completely gone from the index and the new text searchable
     env.sync();
-    assert_eq!(env.search("vault PIN 4471").into_iter().filter(|h| h.file == file).count(), 0);
-    assert!(env.search("vault PIN XXXX").iter().any(|h| h.file == file));
+    assert_eq!(env.search("vault PIN 4471").into_iter().filter(|h| h.text.contains("4471")).count(), 0);
+    assert!(env.search("4471").is_empty());
+    assert!(env.search("vault PIN XXXX").iter().any(|h| h.file == file && h.text.contains("XXXX")));
 }
