@@ -228,6 +228,10 @@ impl Store {
                 return Ok(true);
             }
         }
+        // Fallback when called by exact unmangled file stem (`safe == name`) and no preset claimed `name`
+        if safe == name && direct.exists() {
+            self.data.remove_file(&direct)?;
+        }
         Ok(true)
     }
 
