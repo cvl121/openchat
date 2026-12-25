@@ -17,7 +17,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 ## Highlights
 
 - **Speaks your language** — the entire UI is available in **English, Spanish, Simplified Chinese, and Japanese**. It follows your system language automatically, or pick one in Settings → General → Language. Dates, relative times, search, and token counting are locale-aware, and the app menu switches too.
-- **Bring your own key** — designed primarily around **OpenRouter** (one key, hundreds of models, live searchable model list; sign in from the app and it sets the key up for you, nothing to paste), with **NanoGPT** (another one-key-many-models aggregator), OpenAI, Anthropic Claude, and Google Gemini also supported, plus **NovelAI** for image generation.
+- **Local & self-hosted first, or bring your own key** — built around running local or self-hosted models via **Local / Self-Hosted** (Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible server — no API key required, with one-click address presets and live model discovery). If you choose a cloud API provider, **OpenRouter** is recommended (one key or browser sign-in unlocks hundreds of models), alongside **NanoGPT**, OpenAI, Anthropic Claude, and Google Gemini, plus **NovelAI** for image generation.
 - **Attachments & images** — attach images, PDFs and text files to messages (multimodal models see the images, text files are inlined, PDFs go to the providers that read them), and image-capable models can reply with images that are saved locally.
 - **Local-first** — conversations, settings, and API keys never leave your machine except as requests to your chosen AI provider. The only other network calls are an optional once-a-day version check against GitHub Releases (Settings → General) and an anonymous fetch of OpenRouter's public model catalog to show reference pricing for other providers' models (cached for ~6 hours).
 - **Portable formats** — conversations are plain JSONL files (the SillyTavern chat format) that import and export one by one, and generation presets import from and export to SillyTavern preset JSON.
@@ -34,7 +34,7 @@ OpenChat is built for instant startup, no server, no browser tabs, all data on y
 - **Memory** — turn it on in Settings → Memory and the app keeps a searchable index of your conversations, and of text documents you add, on your computer. Before each message it looks up the passages that bear on your question and adds them to the prompt, so the same recall works with every provider. Each reply lists what it was given. Off by default: the passages it finds are sent to your AI provider with the message.
 - **Token counters** — live token estimate for your draft, plus a per-conversation counter (with compressed-message count) in the toolbar; estimates are script-aware (CJK text is counted at ~1 token per character) so context trimming works correctly for Japanese, Chinese, and Korean chats
 - **Account balance** — OpenRouter users see their remaining credits in Settings → API
-- **Model pickers that know your key** — model lists load automatically once a key is entered, for every provider
+- **Live model pickers** — model lists load automatically from your local server (or once an API key is entered for cloud providers), with context window sizes where reported
 - **Swipes** — generate alternative responses and page between them; older messages with stored swipes stay pageable
 - **Message editing** — edit, delete, or copy any message, and regenerate the last response; "Save & Regenerate" re-runs the reply after editing any of your messages (editing an older one rewinds the chat to it); undo up to 10 steps with Cmd+Z
 - **Continue** — extend the last response in place
@@ -68,7 +68,8 @@ Regular mode is the default — everything works out of the box with sensible pa
 
 | Provider | What you need | Notes |
 |----------|---------------|-------|
-| [OpenRouter](https://openrouter.ai) | Sign in, or API key | **Recommended.** Hundreds of models, live model list, credit balance display, advanced samplers passed through. |
+| Local / Self-Hosted | Running server (API key optional) | **Default.** Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible server (`http://localhost:11434/v1` by default, with one-click presets and live `/models` discovery). |
+| [OpenRouter](https://openrouter.ai) | Sign in, or API key | **Recommended for cloud APIs.** Hundreds of models, live model list, credit balance display, advanced samplers passed through. |
 | [NanoGPT](https://nano-gpt.com) | API key | Pay-as-you-go aggregator with hundreds of models; live model list with context sizes and pricing, advanced samplers passed through. |
 | [OpenAI](https://platform.openai.com) | API key | GPT models via Chat Completions. |
 | [Anthropic Claude](https://console.anthropic.com) | API key | Messages API with proper system-prompt and turn-alternation handling. |
@@ -106,7 +107,7 @@ npm start
 
 Running from source needs [Node.js](https://nodejs.org) 22 or later and [Rust](https://rustup.rs) (and, on Linux, the [packages Tauri builds against](https://tauri.app/start/prerequisites/)). The first `npm start` compiles the app, which takes a few minutes.
 
-1. **Connect** — the first-run wizard walks you through picking a provider and pasting a key, with a built-in connection test. OpenRouter is the recommended starting point, and the only one with **Sign in with OpenRouter**: your browser opens, you approve, and OpenRouter adds a key for OpenChat to your account.
+1. **Connect** — OpenChat defaults to **Local / Self-Hosted**: the first-run wizard lets you point at Ollama, LM Studio, llama.cpp, vLLM, or another OpenAI-compatible server and test the connection with no API key required. If you choose to use a cloud API provider instead, **OpenRouter** is recommended (and offers **Sign in with OpenRouter** in your browser so there is nothing to paste).
 2. **Chat** — just send a message to the assistant.
 
 ### Importing an Existing Data Folder
@@ -115,7 +116,7 @@ Settings → Data → **Import Data Folder**: select an existing OpenChat data f
 
 ## FAQ
 
-**Which provider should I start with?** OpenRouter — one key gives you hundreds of models (including some free ones), a live searchable model list, and a credit-balance display. [NanoGPT](https://nano-gpt.com) is a similar one-key aggregator if you prefer it.
+**Which provider should I start with?** If you run models on your own machine or network, start with **Local / Self-Hosted** (Ollama, LM Studio, llama.cpp, vLLM) — no account or API key needed. If you choose to use a cloud API provider, **OpenRouter** is recommended: one key (or browser sign-in) gives you hundreds of models (including some free ones), a live searchable model list, and a credit-balance display. [NanoGPT](https://nano-gpt.com) is a similar one-key aggregator if you prefer it.
 
 **What does OpenChat cost?** The app is free and open source. Cloud providers bill you directly for what you use through your own API key; nothing goes through us.
 

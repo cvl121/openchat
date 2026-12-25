@@ -45,7 +45,7 @@ pub(crate) fn default_generation_params() -> Object {
 
 /// The provider a new install talks to, and the one fallen back on when the
 /// settings name one that cannot chat.
-pub(super) const DEFAULT_API: &str = "openrouter";
+pub(super) const DEFAULT_API: &str = "local";
 
 /// The image settings a new install starts with, as the settings file holds them.
 fn novelai_defaults() -> Value {

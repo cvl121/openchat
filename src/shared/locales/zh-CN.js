@@ -207,7 +207,7 @@ export const zhCN = {
   // API section
   'settings.aiProvider': 'AI 提供商',
   'settings.provider': '提供商',
-  'settings.providerHint': '推荐使用 OpenRouter：一个密钥，数百个模型。',
+  'settings.providerHint': '在本机或局域网运行模型请选择 Local / Self-Hosted（无需 API 密钥）。如需使用云端 API，推荐使用 OpenRouter：一个密钥，数百个模型。',
   'settings.apiKey': 'API 密钥',
   'settings.apiKeyOptional': 'API 密钥（可选）',
   'settings.keyPlaceholder': '{label} API 密钥',
@@ -447,7 +447,8 @@ export const zhCN = {
 
   // --- Onboarding ---------------------------------------------------------
   'onboarding.title': '欢迎使用 OpenChat',
-  'onboarding.intro': '一个快速、本地优先的 AI 聊天应用 — 你的对话和密钥都留在你自己的电脑上。选择你想要的连接方式：',
+  'onboarding.intro': '在你自己的电脑上私密运行本地或自托管模型 — 无需 API 密钥 — 或连接云端 API 提供商：',
+  'onboarding.cloudProviders': '云端 API 提供商',
   'onboarding.skip': '暂时跳过',
   'onboarding.recommended': '推荐',
   'onboarding.testFinish': '测试并完成',
@@ -455,12 +456,12 @@ export const zhCN = {
   'onboarding.connected': '已连接（{ms}ms）',
   'onboarding.done': '设置完成。',
   'onboarding.getKeyAt': '获取地址： ',
-  'onboarding.blurb.openrouter': '一个密钥解锁数百个模型。',
+  'onboarding.blurb.openrouter': '一个密钥或浏览器登录即可解锁数百个云端模型。',
   'onboarding.blurb.openai': '使用 OpenAI 平台密钥访问 GPT 模型。',
   'onboarding.blurb.claude': '使用 Anthropic 密钥访问 Claude 模型。',
   'onboarding.blurb.gemini': '使用 Google AI Studio 密钥访问 Gemini 模型。',
   'onboarding.blurb.nanogpt': '一个密钥即可使用数百个模型 — 通过 NanoGPT 按量付费。',
-  'onboarding.blurb.local': 'Ollama、LM Studio、llama.cpp、vLLM 或任何兼容 OpenAI 的服务器。',
+  'onboarding.blurb.local': 'Ollama、LM Studio、llama.cpp、vLLM 或任何兼容 OpenAI 的服务器 — 无需 API 密钥。',
 
   // --- Update banner ------------------------------------------------------
   'updates.available': 'OpenChat {version} 已发布',

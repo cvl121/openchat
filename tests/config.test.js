@@ -22,9 +22,11 @@ function reset(settings = {}) {
 }
 
 test('the provider table joins the API providers and the command-line agents; agents can be chosen only while switched on', () => {
-  assert.ok(PROVIDERS.openrouter && PROVIDERS['claude-code']);
-  reset({ cliAgents: { enabled: false } });
+  assert.ok(PROVIDERS.local && PROVIDERS.openrouter && PROVIDERS['claude-code']);
+  reset({ activeAPI: 'claude-code', cliAgents: { enabled: false }, generationParams: {} });
+  assert.equal(chatProviderIds()[0], 'local');
   assert.ok(!chatProviderIds().includes('claude-code'));
+  assert.equal(apiConfig().provider, 'local');
   reset({ cliAgents: { enabled: true } });
   assert.ok(chatProviderIds().includes('claude-code'));
   // Never an image-only provider

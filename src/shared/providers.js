@@ -15,6 +15,12 @@
 
 /** The providers reached over an API, by id, in the order the pickers list them. */
 export const PROVIDERS = {
+  local: {
+    label: 'Local / Self-Hosted',
+    baseURL: 'http://localhost:11434/v1',
+    requiresKey: false,
+    defaultModel: '',
+  },
   openrouter: {
     label: 'OpenRouter',
     baseURL: 'https://openrouter.ai/api/v1',
@@ -56,12 +62,6 @@ export const PROVIDERS = {
     keyURL: 'https://aistudio.google.com/apikey',
     imageGen: true,
     pdfInput: true,
-  },
-  local: {
-    label: 'Local / Self-Hosted',
-    baseURL: 'http://localhost:11434/v1',
-    requiresKey: false,
-    defaultModel: '',
   },
   novelai: {
     label: 'NovelAI',

@@ -1,6 +1,6 @@
-// The first-run setup: a dialog in two steps (pick a provider; paste its key
-// or sign in, and test it) that gets a new user to a working chat without a
-// trip through Settings. Shown once, by app.js, while
+// The first-run setup: a dialog in two steps (pick a local server or cloud
+// API provider; connect and test it) that gets a new user to a working chat
+// without a trip through Settings. Shown once, by app.js, while
 // settings.onboardingComplete is not set; closing it in any way sets it.
 
 import { el, clear, debounce } from './util.js';
@@ -51,19 +51,23 @@ export function showOnboarding() {
     // Images, and command-line agents are switched on under Settings →
     // Developer, after a native confirmation.
     const providers = chatProviderIds().filter((id) => !isCliAgent(id));
+    const localProviders = providers.filter((id) => !PROVIDERS[id].requiresKey);
+    const cloudProviders = providers.filter((id) => PROVIDERS[id].requiresKey);
+    const providerButton = (id, { primary = false } = {}) =>
+      el(
+        'button',
+        { class: `onboarding-provider list-row${primary ? ' primary' : ''}`, onclick: () => stepConnect(id) },
+        el('div', { class: 'list-main' },
+          el('div', { class: 'list-title' },
+            PROVIDERS[id].label,
+            id === 'openrouter' ? el('span', { class: 'mode-badge', style: { marginLeft: '8px' } }, t('onboarding.recommended')) : null),
+          el('div', { class: 'list-sub' }, t(`onboarding.blurb.${id}`)))
+      );
     body.append(
       el('p', { style: { lineHeight: 1.6, marginBottom: '12px' } }, t('onboarding.intro')),
-      ...providers.map((id) =>
-        el(
-          'button',
-          { class: 'onboarding-provider list-row', onclick: () => stepConnect(id) },
-          el('div', { class: 'list-main' },
-            el('div', { class: 'list-title' },
-              PROVIDERS[id].label,
-              id === 'openrouter' ? el('span', { class: 'mode-badge', style: { marginLeft: '8px' } }, t('onboarding.recommended')) : null),
-            el('div', { class: 'list-sub' }, t(`onboarding.blurb.${id}`)))
-        )
-      ),
+      ...localProviders.map((id) => providerButton(id, { primary: true })),
+      el('div', { class: 'onboarding-section-label' }, t('onboarding.cloudProviders')),
+      ...cloudProviders.map((id) => providerButton(id)),
       el('div', { class: 'modal-actions' },
         el('button', { class: 'btn', onclick: () => overlay.close() }, t('onboarding.skip')))
     );
