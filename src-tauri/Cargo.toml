@@ -94,7 +94,7 @@ tauri = { version = "2.13", features = ["devtools"] }
 # (capabilities/main.json).
 tauri-plugin-dialog = "2"
 tauri-plugin-updater = "2"
-tauri-plugin-single-instance = "2.5.4"
+tauri-plugin-single-instance = "2"
 # Opening a link in the user's browser (ShellExecuteW directly on Windows, never cmd.exe)
 open = { version = "5", features = ["shellexecute-on-windows"] }
 # Deleting into the system's trash (src/trash.rs)

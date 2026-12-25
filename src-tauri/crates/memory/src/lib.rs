@@ -199,7 +199,7 @@ impl Memory {
     /// Drop a deleted conversation from the index at once: it must not be recalled again.
     /// `file` is its name in `chats/Assistant/`; one that is not indexed is not an error.
     pub fn forget_chat(&self, file: &str) -> Result<()> {
-        let full = listed_child(&self.data.assistant_chats_dir(), file)?;
+        let full = listed_child(&self.inner.data.assistant_chats_dir(), file)?;
         let name = full.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         Ok(self.inner.forget(Kind::Chat, &name)?)
     }

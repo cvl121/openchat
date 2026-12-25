@@ -71,7 +71,7 @@ async fn generated_images_in_history_become_image_url_parts_on_openrouter_only_a
     let body = server.sent_body(&messages, json!({ "provider": "claude", "model": "claude-sonnet-4-6" }), json!({})).await;
     assert_eq!(body["messages"][1]["content"], json!([{ "type": "text", "text": "[Generated image]" }]));
     let body = server.sent_body(&messages, json!({ "provider": "gemini", "model": "models/gemini-2.5-pro" }), json!({})).await;
-    assert_eq!(server.last().url(), format!("{BASE}/models/gemini-2.5-pro:streamGenerateContent?alt=sse"));
+    assert_eq!(server.last().url(), format!("{BASE}/models/gemini-2.5-pro:generateContent"));
     assert_eq!(body["contents"][1], json!({ "role": "model", "parts": [{ "text": "[Generated image]" }] }));
 }
 
