@@ -164,13 +164,12 @@ pub(crate) fn verify_grown_prefix(file: &mut File, known_size: i64, known_tail: 
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> Option<String> {
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, rem) = bytes.as_chunks::<2>();
+    if !rem.is_empty() {
         return None;
     }
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| if little_endian { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) })
-        .collect();
+    let to_u16 = if little_endian { u16::from_le_bytes } else { u16::from_be_bytes };
+    let units: Vec<u16> = pairs.iter().copied().map(to_u16).collect();
     if units.iter().take(BINARY_CHECK_UNITS).any(|&unit| unit == 0) {
         return None;
     }
