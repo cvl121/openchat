@@ -152,14 +152,9 @@ pub fn read_claude_code_line(line: &str) -> Vec<AgentEvent> {
                     Value::Object(_) => present(err.get("message")).map(|m| value_as_text(Some(m))).filter(|s| !s.is_empty()),
                     _ => None,
                 });
-                let detail = result
-                    .filter(|r| !r.is_empty())
-                    .map(str::to_owned)
-                    .or(from_errors)
-                    .or(from_error)
-                    .unwrap_or_else(|| {
-                        format!("Claude Code stopped: {}", present(subtype).map_or("error".to_owned(), |s| value_as_text(Some(s))))
-                    });
+                let detail = result.filter(|r| !r.is_empty()).map(str::to_owned).or(from_errors).or(from_error).unwrap_or_else(|| {
+                    format!("Claude Code stopped: {}", present(subtype).map_or("error".to_owned(), |s| value_as_text(Some(s))))
+                });
                 events.push(AgentEvent::Error(detail));
             } else {
                 if o.get("stop_reason").and_then(Value::as_str) == Some("max_tokens") {

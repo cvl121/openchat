@@ -117,9 +117,8 @@ async fn a_real_program_that_is_stopped_is_ended() {
             _ => tokio::time::sleep(Duration::from_millis(10)).await,
         }
     };
-    let child_running = || {
-        std::process::Command::new("kill").args(["-0", &child_pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
-    };
+    let child_running =
+        || std::process::Command::new("kill").args(["-0", &child_pid]).stderr(std::process::Stdio::null()).status().unwrap().success();
     assert!(child_running());
     cancel_tree.cancel();
     assert_eq!(pending_tree.await.unwrap(), Err(SendError::Stopped));

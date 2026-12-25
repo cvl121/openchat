@@ -55,17 +55,14 @@ pub fn handle<R: tauri::Runtime>(context: UriSchemeContext<'_, R>, request: Requ
         let response = upload_path(&data, &uri_path)
             .filter(|file| std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file()))
             .and_then(|file| Some((content_type(&file), std::fs::read(&file).ok()?)))
-            .map_or_else(
-                not_found,
-                |(mime, bytes)| {
-                    Response::builder()
-                        .header("Content-Type", mime)
-                        .header("X-Content-Type-Options", "nosniff")
-                        .header("Cache-Control", "no-store")
-                        .body(bytes)
-                        .expect("a plain response")
-                },
-            );
+            .map_or_else(not_found, |(mime, bytes)| {
+                Response::builder()
+                    .header("Content-Type", mime)
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Cache-Control", "no-store")
+                    .body(bytes)
+                    .expect("a plain response")
+            });
         responder.respond(response);
     });
 }

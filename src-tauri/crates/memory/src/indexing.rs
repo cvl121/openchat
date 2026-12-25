@@ -147,10 +147,7 @@ pub(crate) fn index_chat(conn: &Connection, data: &DataFolder, file: &str) -> In
             None => add_source(tx, Kind::Chat, file)?,
         };
         insert_passages(tx, id, &passages_of(&parsed.messages, &questions))?;
-        record_chat(
-            tx,
-            &Source { id, title, size: buffer.len() as i64, mtime: end_stat.mtime, tail: digest, next_seq: parsed.next_seq },
-        )
+        record_chat(tx, &Source { id, title, size: buffer.len() as i64, mtime: end_stat.mtime, tail: digest, next_seq: parsed.next_seq })
     })?;
     Ok(true)
 }

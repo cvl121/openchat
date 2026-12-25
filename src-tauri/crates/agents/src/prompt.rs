@@ -87,9 +87,7 @@ pub fn prompt_from_messages(messages: &[Value]) -> Prompt {
     let list: Vec<&Value> = messages
         .iter()
         .filter(|m| {
-            m.get("content").is_some_and(Value::is_string)
-                || attachment_count(m.get("images")) > 0
-                || attachment_count(m.get("files")) > 0
+            m.get("content").is_some_and(Value::is_string) || attachment_count(m.get("images")) > 0 || attachment_count(m.get("files")) > 0
         })
         .collect();
     let mut start = 0;
