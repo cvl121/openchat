@@ -142,8 +142,8 @@ pub(super) fn openai_compatible_body(messages: &[Value], config: &Config, stream
         }
     }
     body.insert("stream".to_owned(), Value::Bool(stream));
-    // The aggregators pass provider-specific sampler params straight through
-    if (openrouter || provider == "nanogpt") && !samplerless {
+    // The aggregators and self-hosted servers pass extra sampler params straight through
+    if (openrouter || provider == "nanogpt" || provider == "local") && !samplerless {
         for key in ["min_p", "top_k", "top_a"] {
             if to_number(config.param(key)) > 0.0 {
                 put(&mut body, key, config.param(key));

@@ -7,6 +7,7 @@ import {
   apiConfig,
   chatProviderIds,
   fetchModels,
+  isCliAgent,
   rememberModelContext,
   rememberModelPricing,
 } from '../../../config.js';
@@ -65,14 +66,19 @@ export function openModelSwitcher() {
   // Only what can answer now: an agent used earlier is no choice while the agents are off
   const usable = chatProviderIds();
   const recents = (s.recentModels ?? []).filter(
-    (r) => usable.includes(r.provider) && !(r.provider === active.provider && r.model === active.model)
+    (r) =>
+      usable.includes(r.provider) &&
+      (isCliAgent(r.provider) || r.model) &&
+      !(r.provider === active.provider && r.model === active.model)
   );
   const filter = el('input', { type: 'text', placeholder: t('chat.searchModels') });
   let available = [];
+  let loaded = false;
   let loadError = null;
   const renderList = () => {
     clear(results);
-    const q = filter.value.trim().toLowerCase();
+    const typed = filter.value.trim();
+    const q = typed.toLowerCase();
     if (!q && recents.length) {
       results.append(el('div', { class: 'hint', style: { margin: '6px 0' } }, t('chat.recent')));
       for (const r of recents.slice(0, 5)) results.append(row(r.provider, r.model));
@@ -83,9 +89,17 @@ export function openModelSwitcher() {
       for (const m of matches.slice(0, 30)) {
         results.append(row(active.provider, m.id, modelDetails(m) || undefined));
       }
-      if (!matches.length) results.append(el('p', { class: 'hint' }, t('chat.noMatchingModels')));
+      if (!PROVIDERS[active.provider].requiresKey && typed && !available.some((m) => m.id === typed)) {
+        results.append(row(active.provider, typed));
+      } else if (!matches.length) {
+        results.append(el('p', { class: 'hint' }, t('chat.noMatchingModels')));
+      }
+    } else if (!PROVIDERS[active.provider].requiresKey && typed) {
+      results.append(row(active.provider, typed));
     } else if (loadError) {
       results.append(el('p', { class: 'hint', style: { color: 'var(--danger)' } }, t('chat.couldNotLoadModels', { msg: loadError })));
+    } else if (loaded && !PROVIDERS[active.provider].requiresKey) {
+      results.append(el('p', { class: 'hint' }, t('settings.localEnterModelHint')));
     }
   };
   filter.addEventListener('input', renderList);
@@ -93,10 +107,12 @@ export function openModelSwitcher() {
   fetchModels(active)
     .then((models) => {
       available = models;
+      loaded = true;
       loadError = null;
       renderList();
     })
     .catch((err) => {
+      loaded = true;
       loadError = err.message;
       renderList();
     });

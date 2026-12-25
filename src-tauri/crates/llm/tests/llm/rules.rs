@@ -62,8 +62,9 @@ fn claude_4_6_and_later_reject_a_prefill() {
 }
 
 #[test]
-fn a_provider_no_rule_knows_takes_a_prefill_and_gemini_openai_and_modern_claude_do_not() {
+fn a_provider_no_rule_knows_takes_a_prefill_and_gemini_openai_local_and_modern_claude_do_not() {
     assert!(!accepts_prefill("gemini", "gemini-2.5-pro"));
+    assert!(!accepts_prefill("local", "llama3.3"));
     assert!(!accepts_prefill("openrouter", "google/gemini-2.5-flash"));
     assert!(!accepts_prefill("nanogpt", "google/gemini-2.5-pro"));
     assert!(!accepts_prefill("nanogpt", "anthropic/claude-sonnet-4.6"));

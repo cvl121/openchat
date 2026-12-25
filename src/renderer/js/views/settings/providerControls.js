@@ -13,7 +13,7 @@ import { toast } from '../../toast.js';
 import { confirmDialog } from '../../dialogs.js';
 import { modelDetails } from '../../format.js';
 import { state, scheduleSettingsSave, saveSettingsNow } from '../../state.js';
-import { PROVIDERS } from '../../config.js';
+import { PROVIDERS, LOCAL_SERVER_PRESETS } from '../../config.js';
 import { fieldId, externalLink } from '../../components.js';
 import { signInControl } from '../../openrouterSignIn.js';
 import { t } from '../../../../shared/i18n.js';
@@ -40,14 +40,17 @@ export function comboItems(models) {
  */
 export function apiKeyRow(s, providerId, onInput) {
   const provider = PROVIDERS[providerId];
+  const optional = !provider.requiresKey;
   const keyInput = el('input', {
     type: 'password',
     id: fieldId(),
     value: s.apiKeys[providerId] ?? '',
-    placeholder: t('settings.keyPlaceholder', { label: provider.label }),
+    placeholder: optional ? t('settings.optionalKeyPlaceholder') : t('settings.keyPlaceholder', { label: provider.label }),
   });
   keyInput.addEventListener('input', () => {
-    s.apiKeys[providerId] = keyInput.value.trim();
+    const trimmed = keyInput.value.trim();
+    if (optional && !trimmed) delete s.apiKeys[providerId];
+    else s.apiKeys[providerId] = trimmed;
     scheduleSettingsSave();
     onInput?.();
   });
@@ -68,16 +71,80 @@ export function apiKeyRow(s, providerId, onInput) {
   return el(
     'div',
     { class: 'form-row' },
-    el('label', { for: keyInput.id }, t('settings.apiKey')),
+    el('label', { for: keyInput.id }, optional ? t('settings.apiKeyOptional') : t('settings.apiKey')),
     signIn,
     el('div', { class: 'form-inline' }, keyInput, toggle),
     s.apiKeysDecryptFailed ? undecryptableKeysNotice() : null,
-    el('div', { class: 'hint' },
-      t('settings.keyStoredProvider'),
-      externalLink(provider.keyURL)
-    ),
+    optional
+      ? el('div', { class: 'hint' }, t('settings.localKeyHint'))
+      : el('div', { class: 'hint' },
+          t('settings.keyStoredProvider'),
+          externalLink(provider.keyURL)
+        ),
     // NovelAI keys aren't on a "keys" page: the token lives in account settings
     ...(providerId === 'novelai' ? [el('div', { class: 'hint' }, t('settings.novelaiKeyNote'))] : [])
+  );
+}
+
+/**
+ * Server URL row for the `local` provider: text input plus quick-fill buttons
+ * for common local inference servers (Ollama, LM Studio, llama.cpp, vLLM).
+ * Always visible in Settings → API (no Advanced mode needed).
+ */
+export function localServerRow(s, { onInput, onSelectPreset } = {}) {
+  const defaultURL = PROVIDERS.local.baseURL;
+  const id = fieldId();
+  const urlInput = el('input', {
+    type: 'text',
+    id,
+    value: s.baseURLs?.local || defaultURL,
+    placeholder: defaultURL,
+    spellcheck: 'false',
+  });
+  const normalize = (u) => (u || defaultURL).trim().replace(/\/+$/, '');
+  const presetButtons = LOCAL_SERVER_PRESETS.map((preset) => {
+    const btn = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-small server-preset-btn',
+        title: preset.baseURL,
+        onclick: () => {
+          urlInput.value = preset.baseURL;
+          s.baseURLs = s.baseURLs ?? {};
+          s.baseURLs.local = preset.baseURL;
+          scheduleSettingsSave();
+          syncPresetHighlight();
+          onSelectPreset?.(preset);
+        },
+      },
+      preset.label
+    );
+    return { preset, btn };
+  });
+  const syncPresetHighlight = () => {
+    const activeURL = normalize(urlInput.value);
+    for (const { preset, btn } of presetButtons) {
+      btn.classList.toggle('active', normalize(preset.baseURL) === activeURL);
+    }
+  };
+  urlInput.addEventListener('input', () => {
+    s.baseURLs = s.baseURLs ?? {};
+    const trimmed = urlInput.value.trim();
+    if (trimmed) s.baseURLs.local = trimmed;
+    else delete s.baseURLs.local;
+    scheduleSettingsSave();
+    syncPresetHighlight();
+    onInput?.();
+  });
+  syncPresetHighlight();
+  return el(
+    'div',
+    { class: 'form-row' },
+    el('label', { for: id }, t('settings.serverURL')),
+    urlInput,
+    el('div', { class: 'server-presets' }, ...presetButtons.map((p) => p.btn)),
+    el('div', { class: 'hint' }, t('settings.localServerHint'))
   );
 }
 

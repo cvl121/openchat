@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   PROVIDERS,
+  LOCAL_SERVER_PRESETS,
   chatProviderIds,
   imageProviderIds,
   NOVELAI_SIZES,
@@ -23,13 +24,31 @@ test('registry is non-empty and ids are simple slugs', () => {
   for (const id of ids) assert.match(id, /^[a-z0-9]+$/, id);
 });
 
-test('every provider has a label, an https baseURL, and a defaultModel', () => {
+test('every provider has a label, a valid baseURL, and a defaultModel', () => {
   for (const id of ids) {
     const p = PROVIDERS[id];
     assert.ok(typeof p.label === 'string' && p.label.trim(), `${id}: label`);
-    assert.match(p.baseURL, /^https:\/\/[^/]+/, `${id}: baseURL`);
+    if (p.requiresKey) {
+      assert.match(p.baseURL, /^https:\/\/[^/]+/, `${id}: baseURL`);
+      assert.ok(typeof p.defaultModel === 'string' && p.defaultModel.trim(), `${id}: defaultModel`);
+    } else {
+      assert.equal(id, 'local');
+      assert.match(p.baseURL, /^http:\/\/localhost:\d+\//, `${id}: baseURL`);
+      assert.equal(typeof p.defaultModel, 'string', `${id}: defaultModel`);
+    }
     assert.ok(!p.baseURL.endsWith('/'), `${id}: baseURL must not end in a slash (the Rust side appends paths)`);
-    assert.ok(typeof p.defaultModel === 'string' && p.defaultModel.trim(), `${id}: defaultModel`);
+  }
+});
+
+test('local server presets have unique ids, labels, and slash-free loopback URLs', () => {
+  assert.ok(LOCAL_SERVER_PRESETS.length >= 4);
+  const seen = new Set();
+  for (const preset of LOCAL_SERVER_PRESETS) {
+    assert.match(preset.id, /^[a-z0-9]+$/, preset.id);
+    assert.ok(!seen.has(preset.id), `duplicate preset id: ${preset.id}`);
+    seen.add(preset.id);
+    assert.ok(typeof preset.label === 'string' && preset.label.trim(), `${preset.id}: label`);
+    assert.match(preset.baseURL, /^http:\/\/localhost:\d+\/v1$/, `${preset.id}: baseURL`);
   }
 });
 

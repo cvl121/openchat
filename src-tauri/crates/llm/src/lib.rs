@@ -2,9 +2,10 @@
 //! conversation, a provider's model list, the balance of an account, a connection test.
 //!
 //! The providers are the rows of `src/shared/providers.js`: OpenRouter, NanoGPT, OpenAI,
-//! Anthropic (Claude), Google Gemini, and NovelAI. The first three share the OpenAI-compatible
-//! chat/completions format; Claude and Gemini each have their own. NovelAI is image-only: one
-//! POST per picture, answered with a zip of PNGs instead of a token stream.
+//! Anthropic (Claude), Google Gemini, Local / Self-Hosted, and NovelAI. OpenRouter, NanoGPT,
+//! OpenAI and Local / Self-Hosted share the OpenAI-compatible chat/completions format; Claude and
+//! Gemini each have their own. NovelAI is image-only: one POST per picture, answered with a zip
+//! of PNGs instead of a token stream.
 //!
 //! The app keeps one [`Llm`] and calls four methods on it (`src-tauri/src/commands/llm.rs`):
 //! [`Llm::send_message`], [`Llm::list_models`], [`Llm::get_credits`] and

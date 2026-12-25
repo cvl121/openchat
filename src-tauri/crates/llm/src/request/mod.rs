@@ -34,7 +34,7 @@ mod openai;
 
 use crate::config::Config;
 use crate::error::LlmError;
-use crate::js_compat::display;
+use crate::js_compat::{display, str_of};
 use crate::rules::accepts_prefill;
 use message::has_role;
 use openchat_core::{APP_NAME, t};
@@ -128,6 +128,20 @@ pub(crate) fn build_request(messages: &[Value], config: &Config, stream: bool) -
             body: openai::openai_compatible_body(&messages, config, stream),
             zip: false,
         }),
+        "local" => {
+            if config.model().trim().is_empty() {
+                return Err(LlmError::new(t!("errors.noModelSelected")).with_retryable(Some(false)));
+            }
+            let key = str_of(config.get("apiKey")).trim();
+            let auth = (!key.is_empty()).then(|| ("Authorization", format!("Bearer {key}")));
+            let extra: Vec<(&str, String)> = auth.into_iter().collect();
+            Ok(BuiltRequest {
+                url: format!("{base}/chat/completions"),
+                headers: json_headers(&extra),
+                body: openai::openai_compatible_body(&messages, config, stream),
+                zip: false,
+            })
+        }
         "claude" => Ok(BuiltRequest {
             url: format!("{base}/messages"),
             headers: json_headers(&[("x-api-key", config.api_key()), ("anthropic-version", ANTHROPIC_VERSION.to_owned())]),

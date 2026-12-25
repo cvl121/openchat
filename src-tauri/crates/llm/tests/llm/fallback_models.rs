@@ -15,8 +15,12 @@ fn every_provider_has_a_fallback_list_that_holds_its_default_model_and_no_list_i
     covered.sort_unstable();
     assert_eq!(known, covered);
     for (id, row) in providers() {
-        assert!(!fallback_model_ids(id).is_empty(), "no fallback models for {id}");
-        assert!(fallback_model_ids(id).contains(&row.default_model.as_str()), "default model of {id} missing from fallbacks");
+        if row.default_model.is_empty() {
+            assert!(fallback_model_ids(id).is_empty(), "{id} has no default model so should carry no static fallback list");
+        } else {
+            assert!(!fallback_model_ids(id).is_empty(), "no fallback models for {id}");
+            assert!(fallback_model_ids(id).contains(&row.default_model.as_str()), "default model of {id} missing from fallbacks");
+        }
     }
 }
 

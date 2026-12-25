@@ -65,6 +65,9 @@ pub const FALLBACK_MODELS: &[(&str, &[&str])] = &[
             "meta-llama/llama-3.3-70b-instruct",
         ],
     ),
+    // A local or self-hosted server serves only the models installed on it:
+    // there is no static cloud catalog to fall back to when it is unreachable.
+    ("local", &[]),
     // NovelAI has no model-list endpoint; this IS its model list (ids verified
     // against the API's model validation, newest first)
     (

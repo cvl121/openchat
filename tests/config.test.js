@@ -6,12 +6,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { state, scheduleSettingsSave } from '../src/renderer/js/state.js';
 import {
+  LOCAL_SERVER_PRESETS,
   PROVIDERS,
   apiConfig,
   chatProviderIds,
   imageGenAvailable,
   knownModelContext,
   missingKey,
+  missingModel,
   rememberModelContext,
 } from '../src/renderer/js/config.js';
 
@@ -54,12 +56,22 @@ test('apiConfig: the active provider with its key and model; a conversation\'s o
   assert.deepEqual([own.provider, own.model, own.apiKey], ['claude', 'claude-x', 'sk-2']);
   // With no model chosen, the table's default
   assert.equal(apiConfig({ provider: 'claude' }).model, PROVIDERS.claude.defaultModel);
+  // A conversation override pointing at local works without an API key
+  const localCfg = apiConfig({ provider: 'local', model: 'llama3.3:latest' });
+  assert.deepEqual([localCfg.provider, localCfg.model, localCfg.apiKey], ['local', 'llama3.3:latest', '']);
+  assert.ok(LOCAL_SERVER_PRESETS.some((p) => p.id === 'ollama'));
 });
 
-test('missingKey: a provider that needs a key and has none; an agent needs none', () => {
+test('missingKey and missingModel: local and agents need no key; non-agent providers need a model id', () => {
   assert.equal(missingKey({ provider: 'openai', apiKey: '' }), true);
   assert.equal(missingKey({ provider: 'openai', apiKey: 'sk-1' }), false);
+  assert.equal(missingKey({ provider: 'local', apiKey: '' }), false);
   assert.equal(missingKey({ provider: 'claude-code', apiKey: '' }), false);
+
+  assert.equal(missingModel({ provider: 'local', model: '' }), true);
+  assert.equal(missingModel({ provider: 'local', model: '   ' }), true);
+  assert.equal(missingModel({ provider: 'local', model: 'llama3.3' }), false);
+  assert.equal(missingModel({ provider: 'claude-code', model: '' }), false);
 });
 
 test('imageGenAvailable: on, and the provider it resolves to can draw', () => {

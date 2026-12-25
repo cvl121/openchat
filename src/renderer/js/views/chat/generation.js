@@ -19,7 +19,7 @@ import { uuid, nowISO } from '../../util.js';
 import { toast } from '../../toast.js';
 import { estimateTokens } from '../../tokens.js';
 import { state, userName, convKey } from '../../state.js';
-import { apiConfig, missingKey, PROVIDERS, imageApiConfig, imageGenAvailable, knownModelPricing } from '../../config.js';
+import { apiConfig, missingKey, missingModel, PROVIDERS, imageApiConfig, imageGenAvailable, knownModelPricing } from '../../config.js';
 import { devLog } from '../../devLog.js';
 import { pushUndo } from '../../undo.js';
 import { runFor, runForChat, isCurrentChatGenerating, runOf } from '../../runs.js';
@@ -667,6 +667,12 @@ export async function generateResponse({
     setNotice(chat.file, { error: t('chat.noKeyError', { label: PROVIDERS[config.provider].label }) });
     // The caller already cleared the message (regenerate) or pushed an empty
     // swipe for this attempt: put it back, nothing will be generated
+    if (intoMessage) undoEmptyAttempt(intoMessage, chat, undoHints);
+    if (foreground()) hooks.renderChat();
+    return;
+  }
+  if (missingModel(config)) {
+    setNotice(chat.file, { error: t('errors.noModelSelected') });
     if (intoMessage) undoEmptyAttempt(intoMessage, chat, undoHints);
     if (foreground()) hooks.renderChat();
     return;
