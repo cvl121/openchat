@@ -10,6 +10,31 @@ import { compareVersions } from './version.js';
 /** The release notes, newest first: [{ version, items: { en: [string], es?, 'zh-CN'?, ja? } }]. */
 export const WHATS_NEW = [
   {
+    version: '0.10.1',
+    items: {
+      en: [
+        'New: Local / Self-Hosted provider (Settings → API and first-run setup). Connect directly to Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible server with one-click address presets, live model discovery, and an optional API key for authenticated servers.',
+        'Fixed: conversations with generated images continue cleanly on later turns across Claude, OpenAI, NanoGPT, and Gemini; Memory updates immediately when earlier messages are edited or deleted and indexes UTF-16 documents; stopping a command-line agent terminates all of its child processes.',
+        'Fixed: failed regenerations keep a message’s attachments and cost info; deleting or rewinding messages preserves conversation summaries; pending writes are saved before installing an update; clipboard copies persist reliably on Linux.',
+      ],
+      es: [
+        'Nuevo: proveedor Local / Self-Hosted (Ajustes → API y configuración inicial). Conéctate directamente a Ollama, LM Studio, llama.cpp, vLLM o cualquier servidor compatible con OpenAI con direcciones predefinidas en un clic, detección de modelos en vivo y clave API opcional para servidores con autenticación.',
+        'Corregido: las conversaciones con imágenes generadas continúan sin errores en turnos posteriores con Claude, OpenAI, NanoGPT y Gemini; Memoria se actualiza al instante al editar o eliminar mensajes anteriores e indexa documentos UTF-16; detener un agente de línea de comandos finaliza todos sus procesos hijos.',
+        'Corregido: una regeneración fallida conserva los adjuntos y el coste del mensaje; eliminar o rebobinar mensajes mantiene válidos los resúmenes de conversación; los cambios pendientes se guardan antes de instalar una actualización; el texto copiado al portapapeles se mantiene de forma fiable en Linux.',
+      ],
+      'zh-CN': [
+        '新增：Local / Self-Hosted 提供商（设置 → API 与首次启动引导）。可直接连接 Ollama、LM Studio、llama.cpp、vLLM 或任何兼容 OpenAI 的服务器，内置一键地址预设、实时模型发现，并支持为需要认证的服务器填写可选 API 密钥。',
+        '修复：包含生成图像的对话在后续轮次中可正常继续用于 Claude、OpenAI、NanoGPT 和 Gemini；编辑或删除早期消息后记忆索引会立即更新，并支持 UTF-16 文档；停止命令行代理时会一并终止其所有子进程。',
+        '修复：重新生成失败时保留消息的附件和费用信息；删除或回退消息时保持对话摘要有效；安装更新前会先保存待写入的数据；Linux 上复制到剪贴板的内容能够可靠保留。',
+      ],
+      ja: [
+        '新機能：Local / Self-Hosted プロバイダー（設定 → API および初回セットアップ）。ワンクリックのアドレスプリセット、モデルの自動検出、認証付きサーバー向けの任意APIキーに対応し、Ollama、LM Studio、llama.cpp、vLLM、その他のOpenAI互換サーバーへ直接接続できます。',
+        '修正：生成画像を含む会話でも Claude、OpenAI、NanoGPT、Gemini で以降のターンを問題なく続けられるようになりました。以前のメッセージを編集・削除するとメモリが即座に更新され、UTF-16 文書のインデックスにも対応しました。コマンドラインエージェントの停止時に子プロセスもすべて終了します。',
+        '修正：再生成に失敗してもメッセージの添付ファイルとコスト情報が保持されます。メッセージの削除や巻き戻し後も会話の要約が正しく維持され、アップデート適用前には未保存の書き込みが完了します。Linux でクリップボードにコピーした内容が確実に保持されるようになりました。',
+      ],
+    },
+  },
+  {
     version: '0.10.0',
     items: {
       en: [
