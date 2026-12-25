@@ -26,7 +26,7 @@ import { devLog } from '../../devLog.js';
 import { textRow, selectRow, combobox, fieldId } from '../../components.js';
 import { t } from '../../../../shared/i18n.js';
 import { hooks } from './context.js';
-import { apiKeyRow, comboItems, agentStatusLine } from './providerControls.js';
+import { apiKeyRow, localServerRow, comboItems, agentStatusLine } from './providerControls.js';
 
 /** Build the API section: the provider picker, then the rows of the provider that is picked. */
 export function apiSection() {
@@ -41,12 +41,21 @@ export function apiSection() {
     root.append(...agentRows(s), connectionTestRow());
     return root;
   }
-  let keySettled = () => {}; // assigned once the model picker exists below
-  // Once typing settles, the model list refreshes in place
-  root.append(apiKeyRow(s, providerId, () => keySettled()));
-
   const picker = modelPickerRow(s, providerId, root);
-  keySettled = picker.keySettled;
+  if (providerId === 'local') {
+    root.append(
+      localServerRow(s, {
+        onInput: () => picker.keySettled(),
+        onSelectPreset: () => picker.reloadForServerChange(),
+      }),
+      picker.row,
+      apiKeyRow(s, providerId, () => picker.keySettled()),
+      connectionTestRow()
+    );
+    return root;
+  }
+  // Once typing settles, the model list refreshes in place
+  root.append(apiKeyRow(s, providerId, () => picker.keySettled()));
   root.append(picker.row);
 
   // Prepaid balance (OpenRouter exposes a credits endpoint)
@@ -114,15 +123,27 @@ function modelPickerRow(s, providerId, root) {
   const refreshBtn = el('button', { class: 'btn' }, t('settings.refreshList'));
   const modelHint = el('div', { class: 'hint' }, '');
   let mainLoadSeq = 0; // a sequence token (see views/chat/session.js): only the newest load fills the list
-  const loadMainModels = async (force) => {
+  const loadMainModels = async (force, { replaceMissing = false } = {}) => {
     const seq = ++mainLoadSeq;
     try {
       const models = await fetchModels(apiConfig({ provider: providerId, model: s.models?.[providerId] || provider.defaultModel }), { force });
       if (seq !== mainLoadSeq || s.activeAPI !== providerId || !root.isConnected) return;
       listedModels = models;
       modelCombo.setItems(comboItems(models));
+      if (!provider.requiresKey && models.length) {
+        const current = (s.models?.[providerId] ?? '').trim();
+        if (!current || (replaceMissing && !models.some((m) => m.id === current))) {
+          s.models = s.models ?? {};
+          s.models[providerId] = models[0].id;
+          modelCombo.input.value = models[0].id;
+          scheduleSettingsSave();
+        }
+      }
       rememberPicked();
-      modelHint.textContent = t('settings.modelsAvailable', { count: models.length });
+      modelHint.textContent =
+        !provider.requiresKey && !models.length
+          ? t('settings.localEnterModelHint')
+          : t('settings.modelsAvailable', { count: models.length });
       modelHint.style.color = '';
     } catch (err) {
       if (seq !== mainLoadSeq || s.activeAPI !== providerId || !root.isConnected) return;
@@ -137,12 +158,12 @@ function modelPickerRow(s, providerId, root) {
     refreshBtn.disabled = false;
     refreshBtn.textContent = t('settings.refreshList');
   });
-  const syncModelsToKey = () => {
+  const syncModelsToKey = (opts = {}) => {
     if (s.activeAPI !== providerId) return;
-    if (s.apiKeys[providerId]) {
+    if (!provider.requiresKey || s.apiKeys[providerId]) {
       modelHint.textContent = t('settings.loadingModels');
       modelHint.style.color = '';
-      loadMainModels(false);
+      loadMainModels(false, opts);
     } else {
       mainLoadSeq++;
       modelHint.textContent = t('settings.enterKeyForModels');
@@ -160,7 +181,7 @@ function modelPickerRow(s, providerId, root) {
     el('div', { class: 'form-inline' }, modelCombo.root, refreshBtn),
     modelHint
   );
-  return { row, keySettled };
+  return { row, keySettled, reloadForServerChange: () => syncModelsToKey({ replaceMissing: true }) };
 }
 
 /**

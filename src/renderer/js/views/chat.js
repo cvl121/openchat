@@ -38,7 +38,7 @@ import { el, clear, uiZoom, MOD } from '../util.js';
 import { formatUSD } from '../format.js';
 import { estimateTokens } from '../tokens.js';
 import { state, scheduleSettingsSave } from '../state.js';
-import { apiConfig, missingKey, PROVIDERS, isCliAgent, imageApiConfig, imageProviderId, imageGenAvailable } from '../config.js';
+import { apiConfig, missingKey, missingModel, PROVIDERS, isCliAgent, imageApiConfig, imageProviderId, imageGenAvailable } from '../config.js';
 import { isCurrentChatGenerating } from '../runs.js';
 import { clearUnread, isUnread } from '../unread.js';
 import { iconBtn } from '../components.js';
@@ -331,7 +331,10 @@ function addToolbar(root, config, notice) {
         'button',
         {
           class: 'model-chip',
-          title: t('chat.modelChipTitle', { provider: PROVIDERS[config.provider].label, model: config.model || t('settings.agentDefaultModel') }),
+          title: t('chat.modelChipTitle', {
+            provider: PROVIDERS[config.provider].label,
+            model: config.model || (isCliAgent(config.provider) ? t('settings.agentDefaultModel') : t('chat.chooseModel')),
+          }),
           'aria-label': t('chat.switchModel'),
           onclick: () => openModelSwitcher(),
         },
@@ -354,7 +357,7 @@ function addToolbar(root, config, notice) {
   );
 }
 
-/** The banner that says the provider has no API key yet, with the way to Settings. */
+/** The banner that says the provider has no API key or model chosen yet, with the way to fix it. */
 function addKeyBanner(root, config) {
   // Nothing configured yet: point straight at Settings instead of failing on send
   if (missingKey(config)) {
@@ -364,6 +367,16 @@ function addKeyBanner(root, config) {
         { class: 'notice-banner' },
         el('span', {}, t('chat.addKeyBanner', { label: PROVIDERS[config.provider].label })),
         el('button', { class: 'btn btn-primary btn-small', onclick: () => hooks.openSettings('api') }, t('chat.openSettings'))
+      )
+    );
+  } else if (missingModel(config)) {
+    root.append(
+      el(
+        'div',
+        { class: 'notice-banner' },
+        el('span', {}, t('chat.chooseModelBanner', { label: PROVIDERS[config.provider].label })),
+        el('button', { class: 'btn btn-primary btn-small', onclick: () => openModelSwitcher() }, t('chat.chooseModel')),
+        el('button', { class: 'btn btn-small', onclick: () => hooks.openSettings('api') }, t('chat.openSettings'))
       )
     );
   }

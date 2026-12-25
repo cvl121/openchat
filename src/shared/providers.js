@@ -57,6 +57,12 @@ export const PROVIDERS = {
     imageGen: true,
     pdfInput: true,
   },
+  local: {
+    label: 'Local / Self-Hosted',
+    baseURL: 'http://localhost:11434/v1',
+    requiresKey: false,
+    defaultModel: '',
+  },
   novelai: {
     label: 'NovelAI',
     baseURL: 'https://image.novelai.net',
@@ -77,6 +83,17 @@ export function chatProviderIds() {
 export function imageProviderIds() {
   return Object.keys(PROVIDERS).filter((id) => PROVIDERS[id].imageGen);
 }
+
+/**
+ * Quick-fill OpenAI-compatible server addresses for the `local` provider, in
+ * the order Settings and Onboarding offer them.
+ */
+export const LOCAL_SERVER_PRESETS = [
+  { id: 'ollama', label: 'Ollama', baseURL: 'http://localhost:11434/v1' },
+  { id: 'lmstudio', label: 'LM Studio', baseURL: 'http://localhost:1234/v1' },
+  { id: 'llamacpp', label: 'llama.cpp', baseURL: 'http://localhost:8080/v1' },
+  { id: 'vllm', label: 'vLLM', baseURL: 'http://localhost:8000/v1' },
+];
 
 // --- NovelAI image options (shared by Settings → Images and src-tauri/crates/llm) --
 

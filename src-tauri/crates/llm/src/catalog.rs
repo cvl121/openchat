@@ -15,7 +15,7 @@
 use crate::Llm;
 use crate::config::Config;
 use crate::error::{LlmError, LlmErrorKind};
-use crate::js_compat::{display, parse_float};
+use crate::js_compat::{display, parse_float, str_of};
 use crate::pricing::Pricing;
 use crate::reference_prices::has_reference_prices;
 use crate::regex;
@@ -150,6 +150,44 @@ fn sorted(mut models: Vec<ModelInfo>) -> Vec<ModelInfo> {
     models
 }
 
+/// Context window advertised by a local or self-hosted `/models` entry (`context_length`,
+/// vLLM's `max_model_len`, LM Studio's `max_context_length`, LiteLLM's `max_input_tokens`,
+/// or llama.cpp's `n_ctx` / `meta.n_ctx_train`).
+fn local_model_context(entry: &Value) -> Value {
+    let positive = |v: Option<&Value>| present(v).filter(|v| v.as_u64().is_some_and(|n| n > 0)).cloned();
+    for key in ["context_length", "max_model_len", "max_context_length", "max_input_tokens", "n_ctx"] {
+        if let Some(limit) = positive(entry.get(key)) {
+            return limit;
+        }
+    }
+    positive(entry.get("meta").and_then(|meta| meta.get("n_ctx_train"))).unwrap_or(Value::Null)
+}
+
+/// A local or self-hosted catalog (`{data: [...]}` or Ollama's `{models: [...]}`), keeping
+/// every model id without OpenAI name filtering.
+fn map_local_models(json: &Value) -> Result<Vec<ModelInfo>, LlmError> {
+    let items = match present(json.get("data")) {
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(_) => return Err(LlmError::malformed("the model list is not a list")),
+        None => json.get("models").and_then(Value::as_array).map_or(&[][..], Vec::as_slice),
+    };
+    let mapped = items.iter().filter_map(|entry| {
+        let str_field = |key| entry.get(key).and_then(Value::as_str);
+        let id = id_of(entry).or_else(|| str_field("model")).or_else(|| str_field("name"))?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        Some(ModelInfo {
+            id: id.to_owned(),
+            name: text_or(entry.get("name"), id),
+            context: local_model_context(entry),
+            image_output: writes_images(entry),
+            pricing: None,
+        })
+    });
+    Ok(mapped.collect())
+}
+
 impl Llm {
     /// The provider's own catalog document. `None` for NovelAI (no catalog
     /// endpoint) and anything unknown: those have only the static list.
@@ -157,10 +195,12 @@ impl Llm {
     pub(crate) async fn fetch_catalog(&self, config: &Config<'_>) -> Result<Option<Value>, LlmError> {
         let base = config.base_url();
         let key = config.api_key();
+        let trimmed = str_of(config.get("apiKey")).trim();
         let bearer = || ("Authorization", format!("Bearer {key}"));
-        let bearer_if_keyed = || if truthy(config.get("apiKey")) { vec![bearer()] } else { Vec::new() };
+        let auth_trimmed = || ("Authorization", format!("Bearer {trimmed}"));
+        let bearer_if_keyed = || if !trimmed.is_empty() { vec![auth_trimmed()] } else { Vec::new() };
         let (url, headers) = match config.provider() {
-            "openrouter" => (format!("{base}/models"), bearer_if_keyed()),
+            "openrouter" | "local" => (format!("{base}/models"), bearer_if_keyed()),
             "openai" => (format!("{base}/models"), vec![bearer()]),
             // detailed=true adds name, context_length, per-million pricing, and
             // output modalities to the otherwise-bare OpenAI-style list
@@ -194,6 +234,7 @@ impl Llm {
             // OpenRouter reports USD per single token; normalize to per-million
             "openrouter" => aggregator(1e6)?,
             "nanogpt" => aggregator(1.0)?,
+            "local" => map_local_models(json)?,
             "openai" => data_of(json)?
                 .iter()
                 .filter_map(id_of)
@@ -291,6 +332,9 @@ impl Llm {
         let label = config.label();
         if is_key_rejection(provider_id, &err) {
             return Err(LlmError::new(t!("errors.keyRejected", label = label, status = err.status)).with_status(err.status));
+        }
+        if provider_id == "local" && matches!(err.kind, LlmErrorKind::Network | LlmErrorKind::TimedOut) {
+            return Err(err);
         }
         eprintln!("[llm] WARN model list for {label} ({}) failed: {err}; using the static fallback list", config.base_url());
         Ok(self.fallback_models(provider_id))

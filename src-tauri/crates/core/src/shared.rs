@@ -209,6 +209,8 @@ mod tests {
         assert!(names::GITHUB_REPO.contains('/'));
         assert_eq!(provider("openrouter").unwrap().base_url, "https://openrouter.ai/api/v1");
         assert!(provider("openrouter").unwrap().auth_url.is_some());
+        assert!(!provider("local").unwrap().requires_key);
+        assert!(chat_provider_ids().contains(&"local"));
         assert!(provider("novelai").unwrap().image_only);
         assert!(!chat_provider_ids().contains(&"novelai"));
         assert!(image_provider_ids().contains(&"novelai"));

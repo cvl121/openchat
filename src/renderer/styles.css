@@ -590,6 +590,12 @@ button.msg-source:hover { background: var(--bg-hover); color: var(--text); }
 }
 .form-row .hint { font-size: 11px; color: var(--text-faint); margin-top: 4px; }
 .form-inline { display: flex; gap: 10px; align-items: center; }
+.server-presets { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.server-preset-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg-input));
+}
 .sign-in-control { margin-bottom: 14px; }
 .sign-in-control .hint { font-size: 11px; color: var(--text-faint); margin-top: 4px; }
 .form-inline label { margin: 0; }

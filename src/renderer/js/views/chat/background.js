@@ -5,7 +5,7 @@
 
 import { convKey, state } from '../../state.js';
 import { DEFAULT_COMPRESSION_PROMPT } from '../../prompts.js';
-import { apiConfig, knownModelContext, missingKey } from '../../config.js';
+import { apiConfig, knownModelContext, missingKey, missingModel } from '../../config.js';
 import { devLog } from '../../devLog.js';
 import { isCurrentChatGenerating, runFor } from '../../runs.js';
 import { completeFor, setOneShotParams } from './oneShot.js';
@@ -30,7 +30,7 @@ export async function maybeAutoTitle(run) {
   const placeholder = truncateChars(chat.messages.find((m) => m.is_user)?.mes ?? '', 64);
   if (chat.metadata.title && chat.metadata.title !== placeholder) return;
   const config = apiConfig(chat.metadata.model);
-  if (missingKey(config)) return;
+  if (missingKey(config) || missingModel(config)) return;
   setOneShotParams(config, 1024);
   // Not format.js's messagesAsText: a title needs only the start of each
   // message, and the two sides by role, whatever the names in the file
@@ -108,7 +108,7 @@ export async function maybeCompressChat(chat) {
   const threshold = Math.max(20, cfg.afterMessages ?? 60);
   const start = Math.min(chat.metadata.summary?.upToIndex ?? 0, chat.messages.length);
   const config = apiConfig(chat.metadata.model);
-  if (missingKey(config)) return;
+  if (missingKey(config) || missingModel(config)) return;
   // Message count alone under-triggers on long messages: a handful of big
   // turns can fill a small context and start silently trimming. Also compress
   // once the compressible backlog outgrows half the model's context window

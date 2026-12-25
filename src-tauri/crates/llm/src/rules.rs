@@ -93,7 +93,7 @@ pub fn accepts_prefill(provider: &str, model: &str) -> bool {
     let model = model.to_lowercase();
     match provider {
         "claude" => !claude_rejects_prefill(&model),
-        "openai" | "gemini" => false,
+        "openai" | "gemini" | "local" => false,
         "openrouter" | "nanogpt" => match VENDOR_AND_MODEL.captures(&model) {
             Some(found) if matches!(&found[1], "openai" | "google") => false,
             Some(found) if &found[1] == "anthropic" => !(LATEST_ALIAS.is_match(&found[2]) || claude_rejects_prefill(&found[2])),

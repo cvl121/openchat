@@ -590,3 +590,32 @@ async fn volatile_recall_on_turn_1_stays_out_of_top_level_system_prompt_for_clau
     assert_eq!(captured.body["systemInstruction"], json!({ "parts": [{ "text": "Base system" }] }));
     assert!(captured.body["contents"][0]["parts"][0]["text"].as_str().unwrap().contains("RECALLED"));
 }
+
+#[tokio::test]
+async fn local_server_omits_bearer_when_unkeyed_sends_it_when_keyed_and_refuses_an_empty_model() {
+    let server = every_provider();
+    let unkeyed = with_params(
+        config(json!({ "provider": "local", "apiKey": "   ", "model": "llama3.3:latest" })),
+        json!({ "min_p": 0.05, "top_k": 40, "repetition_penalty": 1.1 }),
+    );
+    server.send(user("hi"), unkeyed).await.unwrap();
+    let seen = server.last();
+    assert_eq!(seen.url(), format!("{BASE}/chat/completions"));
+    assert_eq!(seen.header("authorization"), None);
+    assert_eq!(seen.header("x-title"), None);
+    assert_eq!(seen.body["model"], "llama3.3:latest");
+    assert_eq!(seen.body["min_p"], 0.05);
+    assert_eq!(seen.body["top_k"], 40);
+    assert_eq!(seen.body["repetition_penalty"], 1.1);
+
+    let keyed = config(json!({ "provider": "local", "apiKey": "  local-secret  ", "model": "Qwen/Qwen2.5-32B" }));
+    server.send(user("hi"), keyed).await.unwrap();
+    assert_eq!(server.last().header("authorization"), Some("Bearer local-secret"));
+
+    server.forget();
+    let missing = config(json!({ "provider": "local", "apiKey": "", "model": "   " }));
+    let err = server.send(user("hi"), missing).await.unwrap_err();
+    assert_eq!(err.retryable, Some(false));
+    assert!(err.message.contains("No model selected"), "{}", err.message);
+    assert_eq!(server.requests(), 0);
+}

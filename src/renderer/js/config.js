@@ -10,13 +10,18 @@
 // only joins and reads them. No DOM (tests/config.test.js runs it under Node).
 
 import { state, scheduleSettingsSave } from './state.js';
-import { PROVIDERS as API_PROVIDERS, chatProviderIds as apiChatProviderIds, imageProviderIds } from '../../shared/providers.js';
+import {
+  PROVIDERS as API_PROVIDERS,
+  LOCAL_SERVER_PRESETS,
+  chatProviderIds as apiChatProviderIds,
+  imageProviderIds,
+} from '../../shared/providers.js';
 import { CLI_AGENTS, cliAgentIds, isCliAgent } from '../../shared/cliAgents.js';
 
 // Everything a reply can come from: the providers reached over their API, and
 // the command-line agents the user installed. The views read one table.
 export const PROVIDERS = { ...API_PROVIDERS, ...CLI_AGENTS };
-export { imageProviderIds, isCliAgent };
+export { LOCAL_SERVER_PRESETS, imageProviderIds, isCliAgent };
 
 /** Whether command-line agents are switched on (Settings → Developer; the Rust side owns the switch). */
 function cliAgentsEnabled() {
@@ -94,6 +99,15 @@ export function imageGenAvailable() {
  */
 export function missingKey(config) {
   return PROVIDERS[config.provider].requiresKey && !config.apiKey;
+}
+
+/**
+ * Whether a request with `config` cannot be sent because its provider needs an
+ * explicit model id (not a command-line agent, whose default is empty) and none
+ * is chosen yet.
+ */
+export function missingModel(config) {
+  return !isCliAgent(config.provider) && !String(config.model ?? '').trim();
 }
 
 // --- Model context cache -------------------------------------------------------

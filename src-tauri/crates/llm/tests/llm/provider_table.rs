@@ -5,10 +5,16 @@
 use openchat_core::shared::{chat_provider_ids, image_provider_ids, provider, providers};
 
 #[test]
-fn every_provider_is_reached_over_https_and_needs_a_key() {
+fn cloud_providers_use_https_and_require_a_key_while_local_defaults_to_loopback_without_one() {
     for (id, row) in providers() {
-        assert!(row.base_url.starts_with("https://"), "{id}");
-        assert!(row.requires_key, "{id}");
+        if id == "local" {
+            assert_eq!(row.base_url, "http://localhost:11434/v1");
+            assert!(!row.requires_key);
+            assert!(row.default_model.is_empty());
+        } else {
+            assert!(row.base_url.starts_with("https://"), "{id}");
+            assert!(row.requires_key, "{id}");
+        }
     }
 }
 

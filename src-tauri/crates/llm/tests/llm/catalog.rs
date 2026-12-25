@@ -254,3 +254,34 @@ async fn a_model_list_can_be_fetched_on_another_task() {
     let listed = tokio::spawn(async move { listing.list_models(&config(json!({ "provider": "novelai" }))).await });
     assert_eq!(listed.await.unwrap().unwrap().len(), 8);
 }
+
+#[tokio::test]
+async fn local_list_models_keeps_arbitrary_ids_reads_server_context_fields_and_surfaces_connection_failures() {
+    let server = Server::answering(|_| {
+        Response::json(
+            200,
+            &json!({ "data": [
+                { "id": "llama3.3:latest", "meta": { "n_ctx_train": 131072 } },
+                { "id": "Qwen/Qwen2.5-32B-Instruct", "max_model_len": 32768 },
+                { "id": "mistral-nemo", "max_context_length": 128000 },
+            ]}),
+        )
+    });
+    let models = server.llm.list_models(&json!({ "provider": "local", "apiKey": "", "baseURL": BASE })).await.unwrap();
+    assert_eq!(ids(&models), ["llama3.3:latest", "mistral-nemo", "Qwen/Qwen2.5-32B-Instruct"]);
+    assert_eq!(models[0].context, 131072);
+    assert_eq!(models[1].context, 128000);
+    assert_eq!(models[2].context, 32768);
+    assert_eq!(server.last().header("authorization"), None);
+
+    // An unreachable local server reports the connection error instead of pretending 0 models exist
+    let offline = Server::new(|_| Err(FetchError::Network("connection refused".to_owned())));
+    let local_cfg = json!({ "provider": "local", "apiKey": "", "baseURL": "http://127.0.0.1:11434/v1" });
+    let err = offline.llm.list_models(&local_cfg).await.unwrap_err();
+    assert_eq!(err.kind, LlmErrorKind::Network);
+
+    // A reachable server that lacks GET /models (404) falls back to an empty list so manual entry works
+    let no_listing = Server::answering(|_| Response::text(404, "not found"));
+    let empty = no_listing.llm.list_models(&json!({ "provider": "local", "apiKey": "", "baseURL": BASE })).await.unwrap();
+    assert!(empty.is_empty());
+}
