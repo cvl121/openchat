@@ -29,6 +29,7 @@ fn default_models_point_at_gemini_3_1_pro() {
 fn novelai_is_image_only_and_hidden_from_chat_providers_image_providers_include_it() {
     assert!(provider("novelai").unwrap().image_only);
     assert!(!chat_provider_ids().contains(&"novelai"));
+    assert_eq!(chat_provider_ids().first().copied(), Some("local"));
     assert!(chat_provider_ids().contains(&"openrouter"));
     assert_eq!(image_provider_ids(), ["openrouter", "gemini", "novelai"]);
 }

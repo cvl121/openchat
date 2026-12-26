@@ -10,7 +10,7 @@ use std::fs;
 fn without_a_file_the_defaults_are_loaded_and_a_save_is_read_back() {
     let (_dir, store) = fresh();
     let mut settings = store.load_settings();
-    assert_eq!(settings["activeAPI"], "openrouter");
+    assert_eq!(settings["activeAPI"], "local");
     assert_eq!(settings["uiMode"], "regular");
     settings["apiKeys"]["openrouter"] = json!("sk-test");
     settings["uiMode"] = json!("advanced");
@@ -91,7 +91,7 @@ fn an_image_only_provider_cannot_be_the_chat_provider_but_stays_the_image_one() 
     )
     .unwrap();
     let settings = store.load_settings();
-    assert_eq!(settings["activeAPI"], "openrouter");
+    assert_eq!(settings["activeAPI"], "local");
     assert_eq!(settings["imageGen"]["provider"], "novelai");
 }
 
@@ -125,7 +125,7 @@ fn values_of_another_shape_do_not_break_loading() {
     )
     .unwrap();
     let settings = store.load_settings();
-    assert_eq!(settings["activeAPI"], "openrouter");
+    assert_eq!(settings["activeAPI"], "local");
     assert_eq!(settings["generationParams"]["temperature"], 0.7);
     assert_eq!(settings["chatStyle"], json!({ "fontSize": 14 }));
     assert_eq!(settings["memory"], json!({ "enabled": false, "conversations": true, "documents": true }));

@@ -207,7 +207,7 @@ export const es = {
   // API section
   'settings.aiProvider': 'Proveedor de IA',
   'settings.provider': 'Proveedor',
-  'settings.providerHint': 'Se recomienda OpenRouter: una sola clave, cientos de modelos.',
+  'settings.providerHint': 'Usa Local / Self-Hosted para modelos en tu equipo o red (sin clave API). Para APIs en la nube, se recomienda OpenRouter: una sola clave, cientos de modelos.',
   'settings.apiKey': 'Clave API',
   'settings.apiKeyOptional': 'Clave API (opcional)',
   'settings.keyPlaceholder': 'Clave API de {label}',
@@ -447,7 +447,8 @@ export const es = {
 
   // --- Onboarding ---------------------------------------------------------
   'onboarding.title': 'Bienvenido a OpenChat',
-  'onboarding.intro': 'Una aplicación de chat de IA rápida y local — tus conversaciones y claves se quedan en tu equipo. Elige cómo quieres conectarte:',
+  'onboarding.intro': 'Ejecuta modelos locales o autoalojados de forma privada en tu equipo — sin necesidad de clave API — o conecta un proveedor de API en la nube:',
+  'onboarding.cloudProviders': 'Proveedores de API en la nube',
   'onboarding.skip': 'Omitir por ahora',
   'onboarding.recommended': 'Recomendado',
   'onboarding.testFinish': 'Probar y finalizar',
@@ -455,12 +456,12 @@ export const es = {
   'onboarding.connected': 'Conectado ({ms}ms)',
   'onboarding.done': 'Configuración completada.',
   'onboarding.getKeyAt': 'Consigue una en ',
-  'onboarding.blurb.openrouter': 'Una sola clave desbloquea cientos de modelos.',
+  'onboarding.blurb.openrouter': 'Una sola clave o inicio de sesión en el navegador desbloquea cientos de modelos en la nube.',
   'onboarding.blurb.openai': 'Modelos GPT con una clave de la plataforma OpenAI.',
   'onboarding.blurb.claude': 'Modelos Claude con una clave de Anthropic.',
   'onboarding.blurb.gemini': 'Modelos Gemini con una clave de Google AI Studio.',
   'onboarding.blurb.nanogpt': 'Cientos de modelos con una sola clave — pago por uso a través de NanoGPT.',
-  'onboarding.blurb.local': 'Ollama, LM Studio, llama.cpp, vLLM o cualquier servidor compatible con OpenAI.',
+  'onboarding.blurb.local': 'Ollama, LM Studio, llama.cpp, vLLM o cualquier servidor compatible con OpenAI — no necesita clave API.',
 
   // --- Update banner ------------------------------------------------------
   'updates.available': 'OpenChat {version} está disponible',

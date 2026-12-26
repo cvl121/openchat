@@ -207,7 +207,7 @@ export const en = {
   // API section
   'settings.aiProvider': 'AI Provider',
   'settings.provider': 'Provider',
-  'settings.providerHint': 'OpenRouter is recommended: one key, hundreds of models.',
+  'settings.providerHint': 'Use Local / Self-Hosted for models on your machine or network (no API key needed). For cloud APIs, OpenRouter is recommended: one key, hundreds of models.',
   'settings.apiKey': 'API Key',
   'settings.apiKeyOptional': 'API Key (optional)',
   'settings.keyPlaceholder': '{label} API key',
@@ -447,7 +447,8 @@ export const en = {
 
   // --- Onboarding ---------------------------------------------------------
   'onboarding.title': 'Welcome to OpenChat',
-  'onboarding.intro': 'A fast, local-first AI chat app — your conversations and keys stay on your machine. Pick how you want to connect:',
+  'onboarding.intro': 'Run local or self-hosted models privately on your machine — no API key needed — or connect a cloud API provider:',
+  'onboarding.cloudProviders': 'Cloud API providers',
   'onboarding.skip': 'Skip for now',
   'onboarding.recommended': 'Recommended',
   'onboarding.testFinish': 'Test & Finish',
@@ -455,12 +456,12 @@ export const en = {
   'onboarding.connected': 'Connected ({ms}ms)',
   'onboarding.done': 'Setup complete.',
   'onboarding.getKeyAt': 'Get one at ',
-  'onboarding.blurb.openrouter': 'One key unlocks hundreds of models.',
+  'onboarding.blurb.openrouter': 'One key or browser sign-in unlocks hundreds of cloud models.',
   'onboarding.blurb.openai': 'GPT models with an OpenAI platform key.',
   'onboarding.blurb.claude': 'Claude models with an Anthropic key.',
   'onboarding.blurb.gemini': 'Gemini models with a Google AI Studio key.',
   'onboarding.blurb.nanogpt': 'Hundreds of models with one key — pay-as-you-go via NanoGPT.',
-  'onboarding.blurb.local': 'Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible server.',
+  'onboarding.blurb.local': 'Ollama, LM Studio, llama.cpp, vLLM, or any OpenAI-compatible server — no API key needed.',
 
   // --- Update banner ------------------------------------------------------
   'updates.available': 'OpenChat {version} is available',

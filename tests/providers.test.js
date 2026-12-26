@@ -68,6 +68,8 @@ test('imageOnly implies imageGen, and the id helpers partition accordingly', () 
   const chat = chatProviderIds();
   const image = imageProviderIds();
   assert.ok(chat.length > 0);
+  assert.equal(chat[0], 'local', 'local/self-hosted comes first in chat provider pickers');
+  assert.equal(chat[1], 'openrouter', 'OpenRouter leads the cloud API providers');
   assert.ok(image.length > 0);
   for (const id of chat) assert.ok(!PROVIDERS[id].imageOnly, `${id} is image-only but listed for chat`);
   for (const id of image) assert.equal(PROVIDERS[id].imageGen, true, `${id} listed for images without imageGen`);

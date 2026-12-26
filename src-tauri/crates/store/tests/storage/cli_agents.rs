@@ -19,7 +19,7 @@ fn the_switches_are_off_at_first_and_a_save_from_the_page_cannot_turn_them_on() 
     let after = store.load_settings();
     assert_eq!(after["cliAgents"], json!({ "enabled": false, "dataAccess": false }));
     // ...and with the agents off, an agent is not a provider the app starts on
-    assert_eq!(after["activeAPI"], json!("openrouter"));
+    assert_eq!(after["activeAPI"], json!("local"));
     assert_eq!(store.cli_agents_state(), CliAgentsState { enabled: false, data_access: false });
 }
 
@@ -38,7 +38,7 @@ fn switches_set_by_the_app_outlive_a_save_from_the_page_and_going_off_takes_the_
     // Off: data access goes with it, and the provider falls back
     let off = store.set_cli_agents(CliAgentsState { enabled: false, data_access: true }).unwrap();
     assert_eq!(off, CliAgentsState { enabled: false, data_access: false });
-    assert_eq!(store.load_settings()["activeAPI"], json!("openrouter"));
+    assert_eq!(store.load_settings()["activeAPI"], json!("local"));
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn the_page_cannot_switch_the_agents_on_and_an_agent_is_chosen_only_while_they_a
     assert_eq!(store.cli_agents_state(), CliAgentsState::default());
     let loaded = store.load_settings();
     assert_eq!(loaded["cliAgents"], json!({ "enabled": false, "dataAccess": false }));
-    assert_eq!(loaded["activeAPI"], "openrouter");
+    assert_eq!(loaded["activeAPI"], "local");
 
     // Data access means nothing without the agents themselves
     assert_eq!(store.set_cli_agents(CliAgentsState { enabled: false, data_access: true }).unwrap(), CliAgentsState::default());
@@ -67,7 +67,7 @@ fn the_page_cannot_switch_the_agents_on_and_an_agent_is_chosen_only_while_they_a
 
     // Switched off: the conversation is not left pointing at an agent
     store.set_cli_agents(CliAgentsState::default()).unwrap();
-    assert_eq!(store.load_settings()["activeAPI"], "openrouter");
+    assert_eq!(store.load_settings()["activeAPI"], "local");
     // A store that has not read the file yet reads it for the switches
     store.set_cli_agents(on).unwrap();
     let again = open(dir.path(), None);

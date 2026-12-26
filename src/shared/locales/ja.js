@@ -207,7 +207,7 @@ export const ja = {
   // API section
   'settings.aiProvider': 'AIプロバイダー',
   'settings.provider': 'プロバイダー',
-  'settings.providerHint': 'OpenRouter がおすすめです。1つのキーで数百のモデルが使えます。',
+  'settings.providerHint': '自分のマシンやネットワーク上のモデルには Local / Self-Hosted を使えます（APIキー不要）。クラウドAPIを使う場合は OpenRouter がおすすめです（1つのキーで数百のモデル）。',
   'settings.apiKey': 'APIキー',
   'settings.apiKeyOptional': 'APIキー（任意）',
   'settings.keyPlaceholder': '{label} のAPIキー',
@@ -447,7 +447,8 @@ export const ja = {
 
   // --- Onboarding ---------------------------------------------------------
   'onboarding.title': 'OpenChat へようこそ',
-  'onboarding.intro': '高速でローカルファーストなAIチャットアプリです — 会話とキーはすべてあなたのマシンに保存されます。接続方法を選んでください:',
+  'onboarding.intro': 'ローカルまたはセルフホストのモデルをあなたのマシンでプライベートに実行できます — APIキー不要 — またはクラウドAPIプロバイダーに接続してください:',
+  'onboarding.cloudProviders': 'クラウドAPIプロバイダー',
   'onboarding.skip': '今はスキップ',
   'onboarding.recommended': 'おすすめ',
   'onboarding.testFinish': 'テストして完了',
@@ -455,12 +456,12 @@ export const ja = {
   'onboarding.connected': '接続しました（{ms}ms）',
   'onboarding.done': '設定が完了しました。',
   'onboarding.getKeyAt': 'キーの取得: ',
-  'onboarding.blurb.openrouter': '1つのキーで数百のモデルが使えます。',
+  'onboarding.blurb.openrouter': '1つのキーまたはブラウザでのサインインで数百のクラウドモデルが使えます。',
   'onboarding.blurb.openai': 'OpenAI プラットフォームのキーで GPT モデルを使用。',
   'onboarding.blurb.claude': 'Anthropic のキーで Claude モデルを使用。',
   'onboarding.blurb.gemini': 'Google AI Studio のキーで Gemini モデルを使用。',
   'onboarding.blurb.nanogpt': '1つのキーで数百のモデルを利用 — NanoGPT 経由の従量課金。',
-  'onboarding.blurb.local': 'Ollama、LM Studio、llama.cpp、vLLM、または任意のOpenAI互換サーバー。',
+  'onboarding.blurb.local': 'Ollama、LM Studio、llama.cpp、vLLM、または任意のOpenAI互換サーバー — APIキー不要。',
 
   // --- Update banner ------------------------------------------------------
   'updates.available': 'OpenChat {version} が利用可能です',
