@@ -10,6 +10,23 @@ import { compareVersions } from './version.js';
 /** The release notes, newest first: [{ version, items: { en: [string], es?, 'zh-CN'?, ja? } }]. */
 export const WHATS_NEW = [
   {
+    version: '0.10.2',
+    items: {
+      en: [
+        'Changed: new installs now default to Local / Self-Hosted instead of prompting for a cloud API key at startup, and the Welcome dialog puts local and self-hosted servers first — with OpenRouter recommended when choosing a cloud API provider.',
+      ],
+      es: [
+        'Cambio: las instalaciones nuevas ahora usan Local / Self-Hosted por defecto en lugar de pedir una clave API en la nube al arrancar, y el diálogo de bienvenida sitúa primero los servidores locales y autoalojados — recomendando OpenRouter al elegir un proveedor de API en la nube.',
+      ],
+      'zh-CN': [
+        '变更：全新安装现在默认使用 Local / Self-Hosted，启动时不再提示填写云端 API 密钥；欢迎向导也将本地与自托管服务器放在首位，并在选择云端 API 提供商时推荐 OpenRouter。',
+      ],
+      ja: [
+        '変更：新規インストール時の既定プロバイダーを Local / Self-Hosted に変更し、起動時にクラウドAPIキーの入力を求めなくなりました。ようこそダイアログでもローカルおよびセルフホストサーバーを先頭に配置し、クラウドAPIプロバイダーを選ぶ場合は OpenRouter をおすすめとして案内します。',
+      ],
+    },
+  },
+  {
     version: '0.10.1',
     items: {
       en: [
